@@ -29,17 +29,9 @@ bool SdCard::begin(bool enabled) {
 
   // SD.begin() calls SPI.begin() internally. Initialize the bus explicitly
   // first so it uses the board pins instead of the SoC defaults.
-  if (!spi_started_) {
-    spi_started_ = SPI.begin(board::SD_SCK, board::SD_MISO, board::SD_MOSI,
-                             board::SD_CS);
-    if (!spi_started_) {
-      LOGE("sd: SPI init failed (SCK=%d MISO=%d MOSI=%d CS=%d)", board::SD_SCK,
-           board::SD_MISO, board::SD_MOSI, board::SD_CS);
-      state_ = State::Failed;
-      return false;
-    }
-    pinMode(board::SD_CS, OUTPUT);
-    digitalWrite(board::SD_CS, HIGH);
+  if (!ensure_spi()) {
+    state_ = State::Failed;
+    return false;
   }
   state_ = State::Absent;
   attempted_ = false;
@@ -122,8 +114,22 @@ void SdCard::poll() {
   }
 }
 
-bool SdCard::card_responds() {
+bool SdCard::ensure_spi() {
+  if (spi_started_) return true;
+  spi_started_ = SPI.begin(board::SD_SCK, board::SD_MISO, board::SD_MOSI,
+                           board::SD_CS);
   if (!spi_started_) {
+    LOGE("sd: SPI init failed (SCK=%d MISO=%d MOSI=%d CS=%d)", board::SD_SCK,
+         board::SD_MISO, board::SD_MOSI, board::SD_CS);
+    return false;
+  }
+  pinMode(board::SD_CS, OUTPUT);
+  digitalWrite(board::SD_CS, HIGH);
+  return true;
+}
+
+bool SdCard::card_responds() {
+  if (!ensure_spi()) {
     return false;
   }
   // CMD0 at 400 kHz: 0x01 means the card entered SPI idle state. With an empty

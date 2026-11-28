@@ -21,6 +21,11 @@ class StateStore {
    * brightness change made by the UI in the same tick. */
   void update_weather(const WeatherInfo& weather);
   void update_external(const ExternalInfo& external);
+  void update_docker(const DockerInfo& docker);
+  void update_transmission(const TransmissionInfo& transmission);
+  void update_opencode(const OpenCodeInfo& opencode);
+  void update_rotation(bool enabled, uint16_t interval_s);
+  void update_purifier_interval(uint16_t interval_s);
   void update_pings(const PingInfo* pings);
   void update_ota(const OtaInfo& ota);
   DisplayMode update_clock_and_display(const TimeInfo& time, DisplayMode mode,
@@ -30,6 +35,7 @@ class StateStore {
                              const NightSchedule& schedule);
   void update_night_mode(bool night_mode, DisplayMode mode);
   void update_brightness(uint8_t brightness);
+  void update_schedule_brightness(uint8_t evening, uint8_t night);
   void update_options(DateFormat date_format, bool weather_enabled,
                       const char* timezone);
   void update_wifi_scan(const WifiScanInfo& scan);

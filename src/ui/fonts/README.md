@@ -1,15 +1,21 @@
 # UI fonts
 
-`ui_font_14.c`, `ui_font_18.c` and `ui_font_28.c` are generated from
-DejaVu Sans and cover the Latin UI characters, Cyrillic, and the small set of
-punctuation/symbols used by the dashboard. `ui_font_14_bold.c` is the bold
-14 px variant generated from DejaVu Sans Bold, used for the version label in
-the top panel.
+Generated from DejaVu Sans and DejaVu Sans Bold by `scripts/gen_fonts.sh`:
+
+- `ui_font_12.c`, `ui_font_14.c`, `ui_font_18.c`, `ui_font_28.c` — regular
+  sizes for labels, values and headings;
+- `ui_font_14_bold.c` — version label in the top panel;
+- `ui_font_16_bold.c` — Transmission download speed on the network dashboard;
+- `ui_font_18_bold.c` — bold 18 px variant with the same glyph set;
+- `ui_font_100_bold.c` — large clock font (digits, `:`, `-`, space only).
+
+The regular and bold UI fonts cover Latin, Cyrillic and the punctuation/symbols
+used by the dashboard, including the `↑`/`↓` arrows and `%`.
 
 Source fonts:
 
 - `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`
-- `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf` (bold 14)
+- `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf`
 
 Generator: `lv_font_conv` 1.5.3 (Node.js)
 
@@ -19,63 +25,12 @@ From the repository root:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-
-# Regular sizes: DejaVuSans.ttf
-for size in 14 18 28; do
-  npx --yes lv_font_conv@1.5.3 \
-    --font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-    --size "$size" \
-    --bpp 4 \
-    --format lvgl \
-    --no-compress \
-    --lv-include lvgl.h \
-    --lv-font-name "ui_font_$size" \
-    -r 0x20-0x7F \
-    -r 0x400-0x45F \
-    -r 0xB0 \
-    -r 0xB7 \
-    -r 0x2022 \
-    -r 0x224B \
-    -r 0x2600-0x2603 \
-    -r 0x2614 \
-    -r 0x26A1 \
-    -r 0x2699 \
-    -r 0x2744 \
-    -r 0x2116 \
-    -r 0x2190-0x2193 \
-    -r 0x25B2 \
-    -r 0x25BC \
-    -r 0x2713 \
-    -r 0x2717 \
-    -r 0x26A0 \
-    -o "src/ui/fonts/ui_font_$size.c"
-done
-
-# Bold 14 for the top-panel version label: DejaVuSans-Bold.ttf
-npx --yes lv_font_conv@1.5.3 \
-  --font /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
-  --size 14 \
-  --bpp 4 \
-  --format lvgl \
-  --no-compress \
-  --lv-include lvgl.h \
-  --lv-font-name ui_font_14_bold \
-  -r 0x20-0x7F \
-  -r 0x400-0x45F \
-  -r 0xB0 \
-  -r 0x2022 \
-  -r 0x2116 \
-  -r 0x2190-0x2193 \
-  -r 0x25B2 \
-  -r 0x25BC \
-  -r 0x2713 \
-  -r 0x2717 \
-  -r 0x26A0 \
-  -o src/ui/fonts/ui_font_14_bold.c
+scripts/gen_fonts.sh
 ```
 
-The resulting `.c` files are committed so normal firmware/preview builds do not
-need Node.js. `fonts.h` declares the fonts for C and C++ translation units.
+The script is the source of truth for sizes and glyph ranges. The resulting
+`.c` files are committed so normal firmware/preview builds do not need Node.js.
+`fonts.h` declares the fonts for C and C++ translation units.
 
 ## License
 

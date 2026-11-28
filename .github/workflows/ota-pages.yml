@@ -9,6 +9,20 @@ on:
       - "include/**"
       - "cmake/**"
       - "scripts/**"
+      - "tests/**"
+      - "Makefile"
+      - "platformio.ini"
+      - "partitions.csv"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - "VERSION"
+      - "src/**"
+      - "include/**"
+      - "cmake/**"
+      - "scripts/**"
+      - "tests/**"
+      - "Makefile"
       - "platformio.ini"
       - "partitions.csv"
       - ".github/workflows/**"
@@ -22,7 +36,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade 'platformio==6.2.0'
+
+      - name: Host and UI tests
+        run: |
+          make test
+          make test-ui
+
+      - name: Static checks
+        run: make check
+
+      - name: Install QEMU
+        run: scripts/install_qemu.sh
+
+      - name: Firmware smoke test
+        run: make test-fw
+
+      - name: OTA rollback test
+        run: make test-ota
+
+      - name: Install WASM toolchain
+        run: scripts/setup_toolchain.sh
+
+      - name: Build WASM preview
+        run: make wasm
+
   build:
+    needs: quality
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -105,7 +167,7 @@ jobs:
           python3 scripts/make_manifest.py "$VERSION" dist/firmware.bin dist/manifest.json
           python3 scripts/make_flasher_manifest.py "$VERSION" dist/flasher.json
           manifest_bytes="$(wc -c < dist/manifest.json)"
-          if (( manifest_bytes >= 8192 )); then
+          if (( manifest_bytes > 8192 )); then
             echo "error: manifest.json is ${manifest_bytes} bytes, device limit is 8192" >&2
             exit 1
           fi

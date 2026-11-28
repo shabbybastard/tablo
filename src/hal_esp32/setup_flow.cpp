@@ -105,7 +105,6 @@ bool apply_config(NvsSettings& settings, SdConfigService& sd, SetupInfo& info,
   if (!sd.remember_applied(hash)) {
     LOGW("sd: config saved, but hash was not persisted");
   }
-  boot_guard_mark_stable();
   LOGI("sd: config applied, ssid='%s', hash=%08lx", next.wifi_ssid,
        static_cast<unsigned long>(hash));
 

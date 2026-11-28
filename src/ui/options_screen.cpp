@@ -6,6 +6,7 @@
 
 #include "core/date_format.h"
 #include "core/platform.h"
+#include "core/state_store.h"
 #include "fonts/fonts.h"
 #include "settings_tabs.h"
 #include "theme.h"
@@ -18,6 +19,17 @@ namespace {
 constexpr int kTzMin = -12;
 constexpr int kTzMax = 14;
 constexpr int kTzCount = kTzMax - kTzMin + 1;
+
+const uint16_t kRotationIntervals[] = {10, 15, 30, 60, 120, 300};
+constexpr int kRotationCount =
+    static_cast<int>(sizeof(kRotationIntervals) / sizeof(kRotationIntervals[0]));
+
+int rotation_index(uint16_t seconds) {
+  for (int i = 0; i < kRotationCount; ++i) {
+    if (kRotationIntervals[i] == seconds) return i;
+  }
+  return 2;  // 30 s
+}
 
 const char* utc_label(int hours) {
   static char labels[kTzCount][10];
@@ -48,7 +60,8 @@ bool parse_utc_offset(const char* timezone, int& hours) {
     const char* digits = timezone;
     while (*digits != '\0' && (*digits < '0' || *digits > '9')) ++digits;
     if (*digits == '\0') return false;
-    hours = std::atoi(digits);
+    // POSIX names without an explicit sign are west of UTC: EST5 = UTC-5.
+    hours = -std::atoi(digits);
   } else {
     const int value = std::atoi(sign + 1);
     hours = *sign == '-' ? value : -value;
@@ -175,12 +188,12 @@ void open_choice(OptionsScreen& screen, bool timezone) {
   lv_obj_set_pos(modal->roller, 30, 62);
   lv_obj_set_size(modal->roller, 320, 150);
   lv_roller_set_options(modal->roller, options, LV_ROLLER_MODE_NORMAL);
-  lv_roller_set_visible_row_count(modal->roller, 3);
   const int selected = timezone ? screen.timezone_hours - kTzMin
                                 : static_cast<int>(screen.date_format);
   lv_roller_set_selected(modal->roller, static_cast<uint16_t>(selected),
                          LV_ANIM_OFF);
   style_roller(modal->roller);
+  lv_roller_set_visible_row_count(modal->roller, 3);
 
   lv_obj_t* cancel = lv_button_create(panel);
   lv_obj_set_pos(cancel, 30, 236);
@@ -203,6 +216,53 @@ void open_choice(OptionsScreen& screen, bool timezone) {
   lv_obj_set_size(save_label, 144, 24);
   lv_obj_set_style_text_align(save_label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_center(save_label);
+}
+
+struct RotationModal {
+  OptionsScreen* screen = nullptr;
+  lv_obj_t* overlay = nullptr;
+  lv_obj_t* enable_switch = nullptr;
+  lv_obj_t* roller = nullptr;
+  bool syncing = false;
+  uint16_t current_s = 0;
+  int custom_index = -1;
+};
+
+void close_rotation(RotationModal* modal) {
+  if (modal == nullptr) return;
+  if (modal->screen != nullptr) modal->screen->rotation_modal = nullptr;
+  if (modal->overlay != nullptr) lv_obj_delete(modal->overlay);
+  delete modal;
+}
+
+void rotation_cancel_cb(lv_event_t* event) {
+  close_rotation(static_cast<RotationModal*>(lv_event_get_user_data(event)));
+}
+
+void save_rotation(RotationModal* modal) {
+  if (modal == nullptr || modal->enable_switch == nullptr ||
+      modal->roller == nullptr) {
+    return;
+  }
+  const bool enabled =
+      lv_obj_has_state(modal->enable_switch, LV_STATE_CHECKED);
+  const int index = lv_roller_get_selected(modal->roller);
+  uint16_t interval =
+      kRotationIntervals[index >= 0 && index < kRotationCount ? index : 2];
+  if (modal->custom_index >= 0 && index == modal->custom_index) {
+    interval = modal->current_s;
+  }
+  close_rotation(modal);
+  platform().setRotation(enabled, interval);
+}
+
+void rotation_save_cb(lv_event_t* event) {
+  save_rotation(static_cast<RotationModal*>(lv_event_get_user_data(event)));
+}
+
+void rotation_cb(lv_event_t* event) {
+  auto* screen = static_cast<OptionsScreen*>(lv_event_get_user_data(event));
+  if (screen != nullptr) options_open_rotation(*screen);
 }
 
 void timezone_cb(lv_event_t* event) {
@@ -273,24 +333,21 @@ void options_create(OptionsScreen& s, lv_event_cb_t version_cb,
 
   lv_obj_t* panel = make_card(scr, 12, 134, 456, 286);
 
-  make_row(panel, 14, "Часовой пояс", timezone_cb, &s, &s.timezone_value);
-  lv_obj_t* date_row = make_row(panel, 110, "Формат даты", date_format_cb, &s,
-                                &s.date_format_value);
-  (void)date_row;
+  make_row(panel, 10, "Часовой пояс", timezone_cb, &s, &s.timezone_value);
 
   lv_obj_t* weather_row = lv_obj_create(panel);
   lv_obj_remove_style_all(weather_row);
   lv_obj_add_style(weather_row, &theme().button_ghost, 0);
-  lv_obj_set_pos(weather_row, 16, 62);
+  lv_obj_set_pos(weather_row, 16, 58);
   lv_obj_set_size(weather_row, 424, 40);
   lv_obj_set_style_shadow_width(weather_row, 0, 0);
   remove_flags(weather_row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* weather_caption = make_label(panel, "Погода", &theme().text18);
-  lv_obj_set_pos(weather_caption, 26, 69);
+  lv_obj_set_pos(weather_caption, 26, 65);
   lv_obj_set_size(weather_caption, 220, 26);
   s.weather_switch = lv_switch_create(panel);
-  lv_obj_set_pos(s.weather_switch, 394, 67);
+  lv_obj_set_pos(s.weather_switch, 394, 63);
   lv_obj_set_size(s.weather_switch, 46, 26);
   lv_obj_add_style(s.weather_switch, &theme().switch_track, LV_PART_MAIN);
   lv_obj_add_style(s.weather_switch, &theme().switch_indicator_off,
@@ -302,17 +359,18 @@ void options_create(OptionsScreen& s, lv_event_cb_t version_cb,
   lv_obj_add_style(s.weather_switch, &theme().switch_knob, LV_PART_KNOB);
   lv_obj_add_event_cb(s.weather_switch, weather_cb, LV_EVENT_VALUE_CHANGED, &s);
 
-  lv_obj_t* wifi_row = make_row(panel, 158, "Wi-Fi", wifi_cb, &s, &s.wifi_value);
-  (void)wifi_row;
+  make_row(panel, 106, "Формат даты", date_format_cb, &s,
+           &s.date_format_value);
+  make_row(panel, 154, "Ротация экранов", rotation_cb, &s,
+           &s.rotation_value);
+  make_row(panel, 202, "Wi-Fi", wifi_cb, &s, &s.wifi_value);
 
-  make_divider(panel, 16, 208, 424);
+  make_divider(panel, 16, 250, 424);
   lv_obj_t* hint = make_label(
-      panel,
-      "Часовой пояс влияет на расписание и дату. Wi-Fi меняется без веб-интерфейса.",
-      &theme().muted14);
-  lv_obj_set_pos(hint, 16, 222);
-  lv_obj_set_size(hint, 424, 44);
-  lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+      panel, "Часовой пояс влияет на расписание и дату.", &theme().muted14);
+  lv_obj_set_pos(hint, 16, 258);
+  lv_obj_set_size(hint, 424, 20);
+  lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_DOTS);
 
   s.footer = make_label(scr, "Изменения сохраняются автоматически", &theme().muted14);
   lv_obj_set_pos(s.footer, 12, 430);
@@ -342,9 +400,168 @@ void options_update(OptionsScreen& s, const AppState& state) {
     }
   }
 
+  if (state.rotation_enabled) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%u с",
+                  static_cast<unsigned>(state.rotation_interval_s));
+    set_label_text(s.rotation_value, buffer);
+  } else {
+    set_label_text(s.rotation_value, "выкл");
+  }
+
   set_label_text_safe(s.wifi_value,
                       state.wifi_ssid[0] != '\0' ? state.wifi_ssid
                                                   : "Не задана");
+}
+
+void options_open_rotation(OptionsScreen& s) {
+  if (s.rotation_modal != nullptr) return;
+
+  auto* modal = new RotationModal();
+  modal->screen = &s;
+  s.rotation_modal = modal;
+
+  modal->overlay = lv_obj_create(lv_layer_top());
+  lv_obj_remove_style_all(modal->overlay);
+  lv_obj_set_pos(modal->overlay, 0, 0);
+  lv_obj_set_size(modal->overlay, 480, 480);
+  lv_obj_set_style_bg_color(modal->overlay, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(modal->overlay, LV_OPA_60, 0);
+  remove_flags(modal->overlay, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(modal->overlay, LV_OBJ_FLAG_CLICKABLE);
+
+  lv_obj_t* panel = make_card(modal->overlay, 50, 70, 380, 340);
+  lv_obj_t* title = make_label(panel, "Ротация экранов", &theme().text28);
+  lv_obj_set_pos(title, 20, 12);
+  lv_obj_set_size(title, 340, 40);
+
+  lv_obj_t* switch_caption =
+      make_label(panel, "Автопереключение", &theme().text18);
+  lv_obj_set_pos(switch_caption, 20, 60);
+  lv_obj_set_size(switch_caption, 260, 26);
+
+  modal->enable_switch = lv_switch_create(panel);
+  lv_obj_set_pos(modal->enable_switch, 314, 60);
+  lv_obj_set_size(modal->enable_switch, 46, 26);
+  lv_obj_add_style(modal->enable_switch, &theme().switch_track, LV_PART_MAIN);
+  lv_obj_add_style(modal->enable_switch, &theme().switch_indicator_off,
+                   LV_PART_INDICATOR);
+  lv_obj_add_style(
+      modal->enable_switch, &theme().switch_indicator_on,
+      static_cast<lv_style_selector_t>(static_cast<uint32_t>(LV_PART_INDICATOR) |
+                                       static_cast<uint32_t>(LV_STATE_CHECKED)));
+  lv_obj_add_style(modal->enable_switch, &theme().switch_knob, LV_PART_KNOB);
+
+  const AppState state = g_state.snapshot();
+  modal->syncing = true;
+  if (state.rotation_enabled) {
+    lv_obj_add_state(modal->enable_switch, LV_STATE_CHECKED);
+  }
+  modal->syncing = false;
+
+  make_divider(panel, 20, 96, 340);
+
+  lv_obj_t* interval_caption = make_label(panel, "Интервал", &theme().muted14);
+  lv_obj_set_pos(interval_caption, 20, 108);
+  lv_obj_set_size(interval_caption, 340, 18);
+
+  char options[160] = {};
+  size_t used = 0;
+  for (int i = 0; i < kRotationCount; ++i) {
+    const int written = std::snprintf(
+        options + used, sizeof(options) - used, i == 0 ? "%u с" : "\n%u с",
+        static_cast<unsigned>(kRotationIntervals[i]));
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(options) - used) {
+      options[used] = '\0';
+      break;
+    }
+    used += static_cast<size_t>(written);
+  }
+  modal->current_s = state.rotation_interval_s;
+  modal->custom_index = -1;
+  bool is_preset = false;
+  for (int i = 0; i < kRotationCount; ++i) {
+    if (kRotationIntervals[i] == modal->current_s) {
+      is_preset = true;
+      break;
+    }
+  }
+  if (!is_preset) {
+    const int written = std::snprintf(
+        options + used, sizeof(options) - used, "\n%u с (сейчас)",
+        static_cast<unsigned>(modal->current_s));
+    if (written > 0 && static_cast<size_t>(written) < sizeof(options) - used) {
+      modal->custom_index = kRotationCount;
+    }
+  }
+
+  modal->roller = lv_roller_create(panel);
+  lv_obj_set_pos(modal->roller, 30, 132);
+  lv_obj_set_size(modal->roller, 320, 132);
+  lv_roller_set_options(modal->roller, options, LV_ROLLER_MODE_NORMAL);
+  lv_roller_set_selected(
+      modal->roller,
+      static_cast<uint16_t>(modal->custom_index >= 0
+                                ? modal->custom_index
+                                : rotation_index(state.rotation_interval_s)),
+      LV_ANIM_OFF);
+  style_roller(modal->roller);
+  lv_roller_set_visible_row_count(modal->roller, 3);
+
+  lv_obj_t* cancel = lv_button_create(panel);
+  lv_obj_set_pos(cancel, 30, 270);
+  lv_obj_set_size(cancel, 150, 44);
+  make_ghost_button(cancel);
+  lv_obj_add_event_cb(cancel, rotation_cancel_cb, LV_EVENT_CLICKED, modal);
+  lv_obj_t* cancel_label = make_label(cancel, "Отмена", &theme().text18);
+  lv_obj_set_size(cancel_label, 144, 24);
+  lv_obj_set_style_text_align(cancel_label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(cancel_label);
+
+  lv_obj_t* save = lv_button_create(panel);
+  lv_obj_set_pos(save, 200, 270);
+  lv_obj_set_size(save, 150, 44);
+  make_primary_button(save);
+  lv_obj_add_event_cb(save, rotation_save_cb, LV_EVENT_CLICKED, modal);
+  lv_obj_t* save_label = make_label(save, "Готово", nullptr);
+  lv_obj_set_style_text_font(save_label, &ui_font_18, 0);
+  lv_obj_set_style_text_color(save_label, palette().dark_text, 0);
+  lv_obj_set_size(save_label, 144, 24);
+  lv_obj_set_style_text_align(save_label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(save_label);
+}
+
+bool options_rotation_modal_visible(const OptionsScreen& s) {
+  return s.rotation_modal != nullptr;
+}
+
+void options_rotation_set_enabled(OptionsScreen& s, bool enabled) {
+  auto* modal = static_cast<RotationModal*>(s.rotation_modal);
+  if (modal == nullptr || modal->enable_switch == nullptr) return;
+  modal->syncing = true;
+  if (enabled) {
+    lv_obj_add_state(modal->enable_switch, LV_STATE_CHECKED);
+  } else {
+    lv_obj_remove_state(modal->enable_switch, LV_STATE_CHECKED);
+  }
+  modal->syncing = false;
+}
+
+void options_rotation_select(OptionsScreen& s, int index) {
+  auto* modal = static_cast<RotationModal*>(s.rotation_modal);
+  if (modal == nullptr || modal->roller == nullptr) return;
+  if (index < 0) index = 0;
+  if (index >= kRotationCount) index = kRotationCount - 1;
+  lv_roller_set_selected(modal->roller, static_cast<uint16_t>(index),
+                         LV_ANIM_OFF);
+}
+
+void options_rotation_save(OptionsScreen& s) {
+  save_rotation(static_cast<RotationModal*>(s.rotation_modal));
+}
+
+void options_rotation_cancel(OptionsScreen& s) {
+  close_rotation(static_cast<RotationModal*>(s.rotation_modal));
 }
 
 }  // namespace ui

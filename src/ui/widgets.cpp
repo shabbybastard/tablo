@@ -46,6 +46,13 @@ void sanitize_text(const char* in, char* out, size_t out_size) {
   };
 
   while (*p != 0 && used + 1 < out_size) {
+    /* Never let control bytes (including CR/LF from a Wi-Fi SSID or an API
+     * status) reach an LVGL label or a roller option list. */
+    if (*p < 0x20 || *p == 0x7F) {
+      put(' ');
+      ++p;
+      continue;
+    }
     /* The generated glyph set intentionally stays small: normalise a few
      * common typographic characters that APIs may return into ASCII. */
     if (p[0] == 0xE2 && p[1] == 0x80) {
@@ -92,6 +99,29 @@ void set_label_text_safe(lv_obj_t* label, const char* text) {
   char buffer[192];
   sanitize_text(text, buffer, sizeof(buffer));
   set_label_text(label, buffer);
+}
+
+void set_bg_color_if_changed(lv_obj_t* obj, lv_color_t color,
+                             lv_style_selector_t selector) {
+  if (obj == nullptr) return;
+  if (!lv_color_eq(lv_obj_get_style_bg_color(obj, selector), color)) {
+    lv_obj_set_style_bg_color(obj, color, selector);
+  }
+}
+
+void set_text_color_if_changed(lv_obj_t* obj, lv_color_t color,
+                               lv_style_selector_t selector) {
+  if (obj == nullptr) return;
+  if (!lv_color_eq(lv_obj_get_style_text_color(obj, selector), color)) {
+    lv_obj_set_style_text_color(obj, color, selector);
+  }
+}
+
+void set_text_font_if_changed(lv_obj_t* obj, const lv_font_t* font) {
+  if (obj == nullptr || font == nullptr) return;
+  if (lv_obj_get_style_text_font(obj, 0) != font) {
+    lv_obj_set_style_text_font(obj, font, 0);
+  }
 }
 
 lv_obj_t* make_card(lv_obj_t* parent, int32_t x, int32_t y, int32_t w, int32_t h) {

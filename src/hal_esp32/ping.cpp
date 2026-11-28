@@ -6,8 +6,12 @@ extern "C" {
 #include <lwip/sockets.h>
 }
 #include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 
 #include "log_ring.h"
@@ -35,18 +39,101 @@ void on_ping_end(esp_ping_handle_t, void* args) {
   xSemaphoreGive(state->done);
 }
 
+constexpr size_t kDnsSlots = 4;
+
+struct DnsRequest {
+  char host[64];
+  ip4_addr_t addr;
+  SemaphoreHandle_t done = nullptr;
+  bool ok = false;
+  std::atomic<bool> in_use{false};
+  std::atomic<bool> completed{false};
+};
+
+DnsRequest s_dns_requests[kDnsSlots];
+QueueHandle_t s_dns_queue = nullptr;
+
+void dns_task(void*) {
+  while (true) {
+    DnsRequest* request = nullptr;
+    if (xQueueReceive(s_dns_queue, &request, portMAX_DELAY) != pdTRUE ||
+        request == nullptr) {
+      continue;
+    }
+    addrinfo hints = {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* result = nullptr;
+    request->ok = false;
+    if (getaddrinfo(request->host, nullptr, &hints, &result) == 0 &&
+        result != nullptr) {
+      const auto* addr =
+          reinterpret_cast<const sockaddr_in*>(result->ai_addr);
+      request->addr.addr = addr->sin_addr.s_addr;
+      request->ok = true;
+      freeaddrinfo(result);
+    }
+    if (request->done != nullptr) {
+      xSemaphoreGive(request->done);
+    }
+    request->completed.store(true, std::memory_order_release);
+  }
+}
+
 bool resolve_ipv4(const char* host, ip4_addr_t& out) {
-  addrinfo hints = {};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  addrinfo* result = nullptr;
-  if (getaddrinfo(host, nullptr, &hints, &result) != 0 || result == nullptr) {
+  if (!host || host[0] == '\0') return false;
+  if (s_dns_queue == nullptr) {
+    s_dns_queue = xQueueCreate(kDnsSlots, sizeof(DnsRequest*));
+    if (s_dns_queue == nullptr) return false;
+    if (xTaskCreatePinnedToCore(dns_task, "dns", 4096, nullptr, 1, nullptr,
+                                0) != pdPASS) {
+      vQueueDelete(s_dns_queue);
+      s_dns_queue = nullptr;
+      return false;
+    }
+    for (auto& request : s_dns_requests) {
+      request.done = xSemaphoreCreateBinary();
+      if (request.done == nullptr) {
+        vQueueDelete(s_dns_queue);
+        s_dns_queue = nullptr;
+        return false;
+      }
+    }
+  }
+
+  DnsRequest* request = nullptr;
+  for (auto& slot : s_dns_requests) {
+    if (slot.in_use.load(std::memory_order_acquire) &&
+        slot.completed.load(std::memory_order_acquire)) {
+      slot.in_use.store(false, std::memory_order_release);
+    }
+    if (!slot.in_use.exchange(true, std::memory_order_acq_rel)) {
+      request = &slot;
+      break;
+    }
+  }
+  if (request == nullptr) return false;
+
+  while (xSemaphoreTake(request->done, 0) == pdTRUE) {
+  }
+  request->completed.store(false, std::memory_order_release);
+  std::snprintf(request->host, sizeof(request->host), "%s", host);
+  request->ok = false;
+  request->addr = ip4_addr_t{};
+  if (xQueueSend(s_dns_queue, &request, pdMS_TO_TICKS(500)) != pdTRUE) {
+    request->in_use.store(false, std::memory_order_release);
     return false;
   }
-  const auto* addr = reinterpret_cast<const sockaddr_in*>(result->ai_addr);
-  out.addr = addr->sin_addr.s_addr;
-  freeaddrinfo(result);
-  return true;
+
+  if (xSemaphoreTake(request->done, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    // The worker still owns this slot; it is reclaimed on a later call after
+    // completed=true. No heap allocation is leaked.
+    return false;
+  }
+  out = request->addr;
+  const bool ok = request->ok;
+  request->in_use.store(false, std::memory_order_release);
+  return ok;
 }
 }  // namespace
 
@@ -60,9 +147,17 @@ bool ping_host(const char* host, uint16_t& rtt_ms, uint32_t timeout_ms) {
     return false;
   }
 
-  PingState state = {};
-  state.done = xSemaphoreCreateBinary();
-  if (!state.done) return false;
+  static PingState state;
+  static SemaphoreHandle_t done = nullptr;
+  if (done == nullptr) {
+    done = xSemaphoreCreateBinary();
+  }
+  if (done == nullptr) return false;
+  while (xSemaphoreTake(done, 0) == pdTRUE) {
+  }
+  state.done = done;
+  state.success = false;
+  state.time_ms = 0;
 
   esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
   config.target_addr.type = IPADDR_TYPE_V4;
@@ -89,9 +184,9 @@ bool ping_host(const char* host, uint16_t& rtt_ms, uint32_t timeout_ms) {
         }
       }
     }
+    esp_ping_stop(handle);
     esp_ping_delete_session(handle);
   }
-  vSemaphoreDelete(state.done);
   return ok;
 }
 

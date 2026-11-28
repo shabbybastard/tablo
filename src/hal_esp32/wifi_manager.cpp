@@ -29,7 +29,33 @@ String html_escape(const String& in) {
   return out;
 }
 
-String portal_page(const Settings& settings, const String& error = "") {
+bool portal_same_origin(const String& origin, const String& host) {
+  String request_host = host;
+  const int port = request_host.lastIndexOf(':');
+  if (port > 0 && request_host.indexOf(':') == port) {
+    request_host = request_host.substring(0, port);
+  }
+  String canonical = WiFi.softAPIP().toString();
+  if (canonical.length() == 0 || canonical == "0.0.0.0") {
+    canonical = "192.168.4.1";
+  }
+  if (!request_host.equalsIgnoreCase(canonical)) return false;
+  if (origin.length() == 0) return true;  // curl/API clients still need CSRF
+  if (origin == "null") return false;
+  const int scheme = origin.indexOf("://");
+  if (scheme <= 0) return false;
+  String origin_host = origin.substring(scheme + 3);
+  const int slash = origin_host.indexOf('/');
+  if (slash >= 0) origin_host = origin_host.substring(0, slash);
+  const int origin_port = origin_host.lastIndexOf(':');
+  if (origin_port > 0 && origin_host.indexOf(':') == origin_port) {
+    origin_host = origin_host.substring(0, origin_port);
+  }
+  return origin_host.equalsIgnoreCase(canonical);
+}
+
+String portal_page(const Settings& settings, const String& csrf_token,
+                   const String& error = "") {
   String page;
   page.reserve(3200);
   page += F("<!doctype html><html lang=ru><head><meta charset=utf-8>"
@@ -51,6 +77,7 @@ String portal_page(const Settings& settings, const String& error = "") {
     page += "<div class=err>" + html_escape(error) + "</div>";
   }
   page += "<form method=post action=/save>";
+  page += "<input type=hidden name=csrf value=\"" + csrf_token + "\">";
   page += "<label>SSID</label><input name=ssid maxlength=32 autocomplete=off required value=\"" +
           html_escape(settings.wifi_ssid) + "\">";
   page += "<label>Пароль Wi-Fi</label><input name=pass type=password maxlength=64 "
@@ -62,12 +89,16 @@ String portal_page(const Settings& settings, const String& error = "") {
   page += "<button type=submit>Сохранить и перезагрузить</button></form>";
   page += F("<p><small>Пароль администратора нужен для /config, /update и /logs. "
             "Он хранится только в NVS устройства. Открытая точка доступа нужна только "
-            "для настройки.</small></p></main></body></html>");
+            "для настройки.</small></p>");
+  page += F("<p><small>В rescue-режиме recovery-сервер доступен на "
+            "http://192.168.4.1:81/update — портал на :80 его не блокирует.</small></p>"
+            "</main></body></html>");
   return page;
 }
 
 bool needs_admin_setup(const Settings& settings) {
   return settings.admin_user[0] == '\0' || settings.admin_password[0] == '\0' ||
+         std::strlen(settings.admin_password) < 8 ||
          std::strcmp(settings.admin_password, "change-me") == 0;
 }
 }  // namespace
@@ -80,6 +111,11 @@ WifiManager::WifiManager(NvsSettings& settings) : settings_(settings) {
   ap_password_[0] = 't';
   for (size_t i = 0; i < sizeof(random_bytes); ++i) {
     snprintf(ap_password_ + 1 + i * 2, 3, "%02X", random_bytes[i]);
+  }
+  uint8_t token_bytes[16] = {};
+  esp_fill_random(token_bytes, sizeof(token_bytes));
+  for (size_t i = 0; i < sizeof(token_bytes); ++i) {
+    snprintf(portal_token_ + i * 2, 3, "%02x", token_bytes[i]);
   }
 }
 
@@ -126,6 +162,31 @@ void WifiManager::begin(bool allow_portal, bool portal_on_failure) {
   }
 }
 
+void WifiManager::begin_rescue() {
+  if (qemu_detected()) {
+    offline_ = true;
+    LOGW("wifi: QEMU detected, recovery Wi-Fi is unavailable");
+    return;
+  }
+  const Settings settings = settings_.get();
+  if (!settings_need_setup(settings)) {
+    begin_station();
+    for (int i = 0; i < 100 && !connected(); ++i) {
+      delay(100);
+    }
+    if (connected()) {
+      LOGI("wifi: rescue connected, ip=%s", ip().c_str());
+      if (!mdns_started_ && MDNS.begin("tablo")) {
+        MDNS.addService("http", "tcp", 81);
+        mdns_started_ = true;
+      }
+      return;
+    }
+  }
+  LOGW("wifi: rescue starting non-blocking setup portal");
+  start_portal_async(false);
+}
+
 void WifiManager::begin_station() {
   const Settings settings = settings_.get();
   WiFi.persistent(false);
@@ -138,6 +199,10 @@ void WifiManager::begin_station() {
 
 void WifiManager::loop() {
   if (offline_) {
+    return;
+  }
+  if (portal_active_) {
+    portal_loop();
     return;
   }
   if (connected()) {
@@ -155,10 +220,19 @@ void WifiManager::loop() {
 }
 
 void WifiManager::start_portal() {
-  LOGI("wifi: starting setup portal %s (WPA2, password %s)", ap_ssid_, ap_password_);
-  char hint[64];
-  snprintf(hint, sizeof(hint), "pass: %s", ap_password_);
-  display_show_message("Wi-Fi setup", ap_ssid_, hint);
+  start_portal_async(true);
+  while (portal_active_) {
+    portal_loop();
+  }
+}
+
+void WifiManager::start_portal_async(bool show_display) {
+  LOGI("wifi: starting setup portal %s (WPA2)", ap_ssid_);
+  if (show_display) {
+    char hint[64];
+    snprintf(hint, sizeof(hint), "pass: %s", ap_password_);
+    display_show_message("Wi-Fi setup", ap_ssid_, hint);
+  }
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_OFF);
@@ -173,6 +247,9 @@ void WifiManager::start_portal() {
   dns_.start(53, "*", WiFi.softAPIP());
   portal_.on("/", HTTP_GET, [this]() { handle_root(); });
   portal_.on("/save", HTTP_POST, [this]() { handle_save(); });
+  static const char* kPortalHeaders[] = {"Origin", "Sec-Fetch-Site"};
+  portal_.collectHeaders(kPortalHeaders, 2);
+  portal_.setRequestBodyLimit(16384);
   portal_.onNotFound([this]() {
     portal_.sendHeader("Location", "http://192.168.4.1/");
     portal_.send(302, "text/plain", "");
@@ -180,19 +257,28 @@ void WifiManager::start_portal() {
   portal_.begin();
   portal_active_ = true;
   LOGI("wifi: portal ready at %s", WiFi.softAPIP().toString().c_str());
+}
 
-  while (portal_active_) {
-    dns_.processNextRequest();
-    portal_.handleClient();
-    delay(2);
-  }
+void WifiManager::portal_loop() {
+  dns_.processNextRequest();
+  portal_.handleClient();
+  delay(2);
 }
 
 void WifiManager::handle_root() {
-  portal_.send(200, "text/html; charset=utf-8", portal_page(settings_.get()));
+  portal_.send(200, "text/html; charset=utf-8",
+               portal_page(settings_.get(), portal_token_));
 }
 
 void WifiManager::handle_save() {
+  const String fetch_site = portal_.header("Sec-Fetch-Site");
+  if ((fetch_site.length() != 0 && fetch_site != "same-origin" &&
+       fetch_site != "none") ||
+      !portal_same_origin(portal_.header("Origin"), portal_.hostHeader()) ||
+      portal_.arg("csrf") != String(portal_token_)) {
+    portal_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
+    return;
+  }
   Settings settings = settings_.get();
   String ssid = portal_.arg("ssid");
   String pass = portal_.arg("pass");
@@ -201,29 +287,48 @@ void WifiManager::handle_save() {
   ssid.trim();
   admin_user.trim();
 
+  if (ssid.length() > sizeof(settings.wifi_ssid) - 1 ||
+      pass.length() > sizeof(settings.wifi_password) - 1 ||
+      admin_user.length() > sizeof(settings.admin_user) - 1 ||
+      admin_pass.length() > sizeof(settings.admin_password) - 1) {
+    portal_.send(400, "text/html; charset=utf-8",
+                 portal_page(settings, portal_token_, "Поле слишком длинное"));
+    return;
+  }
+  if (ssid.indexOf('\r') >= 0 || ssid.indexOf('\n') >= 0 ||
+      pass.indexOf('\r') >= 0 || pass.indexOf('\n') >= 0 ||
+      admin_user.indexOf('\r') >= 0 || admin_user.indexOf('\n') >= 0 ||
+      admin_pass.indexOf('\r') >= 0 || admin_pass.indexOf('\n') >= 0 ||
+      admin_user.indexOf(':') >= 0) {
+    portal_.send(400, "text/html; charset=utf-8",
+                 portal_page(settings, portal_token_,
+                             "Недопустимые символы в полях"));
+    return;
+  }
+
   if (ssid.length() == 0) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Укажите SSID"));
+                 portal_page(settings, portal_token_, "Укажите SSID"));
     return;
   }
   if (pass.length() == 0 && std::strcmp(ssid.c_str(), settings.wifi_ssid) != 0) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Для новой сети нужен пароль Wi-Fi"));
+                 portal_page(settings, portal_token_, "Для новой сети нужен пароль Wi-Fi"));
     return;
   }
   if (admin_user.length() == 0) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Укажите admin user"));
+                 portal_page(settings, portal_token_, "Укажите admin user"));
     return;
   }
   if (admin_pass.length() == 0 && needs_admin_setup(settings)) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Задайте пароль администратора (мин. 8 символов)"));
+                 portal_page(settings, portal_token_, "Задайте пароль администратора (мин. 8 символов)"));
     return;
   }
   if (admin_pass.length() > 0 && admin_pass.length() < 8) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Пароль администратора — минимум 8 символов"));
+                 portal_page(settings, portal_token_, "Пароль администратора — минимум 8 символов"));
     return;
   }
 
@@ -242,12 +347,12 @@ void WifiManager::handle_save() {
   }
   if (needs_admin_setup(settings)) {
     portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, "Слабый пароль администратора"));
+                 portal_page(settings, portal_token_, "Слабый пароль администратора"));
     return;
   }
   if (!settings_.save_checked(settings)) {
     portal_.send(500, "text/html; charset=utf-8",
-                 portal_page(settings, "Не удалось сохранить настройки в NVS"));
+                 portal_page(settings, portal_token_, "Не удалось сохранить настройки в NVS"));
     return;
   }
   LOGI("wifi: setup saved for %s, rebooting", settings.wifi_ssid);

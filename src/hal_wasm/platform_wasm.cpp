@@ -50,6 +50,10 @@ class WasmPlatform final : public tablo::IPlatform {
     tablo::g_state.set(state);
   }
 
+  void setScheduleBrightness(uint8_t evening, uint8_t night) override {
+    tablo::mock_provider().setScheduleBrightness(evening, night);
+  }
+
   void setTimezone(const char* timezone) override {
     tablo::AppState state = tablo::g_state.snapshot();
     std::snprintf(state.timezone, sizeof(state.timezone), "%s", timezone);
@@ -80,6 +84,59 @@ class WasmPlatform final : public tablo::IPlatform {
 
   void requestExternalRefresh() override {
     tablo::mock_provider().requestExternalRefresh();
+  }
+
+  void setPurifierInterval(uint16_t interval_s) override {
+    tablo::mock_provider().setPurifierInterval(interval_s);
+    tablo::AppState state = tablo::g_state.snapshot();
+    state.purifier_interval_s = interval_s;
+    tablo::g_state.set(state);
+  }
+
+  void setRotation(bool enabled, uint16_t interval_s) override {
+    tablo::mock_provider().setRotation(enabled, interval_s);
+    tablo::AppState state = tablo::g_state.snapshot();
+    state.rotation_enabled = enabled;
+    state.rotation_interval_s = interval_s;
+    tablo::g_state.set(state);
+  }
+
+  void setDockerConfig(bool enabled, const char* url, const char* token,
+                       uint16_t interval_s) override {
+    tablo::mock_provider().setDockerConfig(enabled, url, token, interval_s);
+  }
+
+  void setDockerSelection(const char* const* names, uint8_t count) override {
+    tablo::mock_provider().setDockerSelection(names, count);
+  }
+
+  void setTransmissionConfig(bool enabled, const char* url, const char* user,
+                             const char* password,
+                             uint16_t interval_s) override {
+    tablo::mock_provider().setTransmissionConfig(enabled, url, user, password,
+                                                 interval_s);
+  }
+
+  void setOpenCodeConfig(bool enabled, const char* url, const char* token,
+                           uint16_t interval_s) override {
+    tablo::mock_provider().setOpenCodeConfig(enabled, url, token,
+                                               interval_s);
+  }
+
+  void clearSecret(tablo::SecretTarget target) override {
+    tablo::mock_provider().clearSecret(target);
+  }
+
+  void requestDockerRefresh() override {
+    tablo::mock_provider().requestDockerRefresh();
+  }
+
+  void requestTransmissionRefresh() override {
+    tablo::mock_provider().requestTransmissionRefresh();
+  }
+
+  void requestOpenCodeRefresh() override {
+    tablo::mock_provider().requestOpenCodeRefresh();
   }
 
   void requestWifiScan() override {

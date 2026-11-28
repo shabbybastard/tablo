@@ -67,7 +67,8 @@ constexpr int LCD_WIDTH = 480;
 constexpr int LCD_HEIGHT = 480;
 
 // 12 MHz is the value used by the proven ESPHome/Arduino_GFX configs for this
-// panel. Bounce buffer lives in PSRAM and prevents row shifts under DMA load.
+// panel. The bounce buffer uses two internal-DRAM buffers and prevents row
+// shifts under DMA load.
 constexpr int LCD_PCLK_HZ = 12000000;
 constexpr int LCD_BOUNCE_PX = LCD_WIDTH * 16;
 

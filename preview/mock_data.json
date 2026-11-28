@@ -8,8 +8,11 @@
     "valid": true,
     "temp_c": -3,
     "feels_like_c": -6,
+    "humidity": 64,
+    "wind_ms": 3,
     "pm25": 12,
     "aqi": 48,
+    "updated_uptime_s": 3715,
     "condition": "Облачно"
   },
   "external": {
@@ -33,21 +36,87 @@
     "filter_life": 76,
     "updated_uptime_s": 3700
   },
+  "docker": {
+    "enabled": true,
+    "configured": true,
+    "valid": true,
+    "online": true,
+    "url": "http://192.0.2.10:2375",
+    "token_set": true,
+    "interval_s": 60,
+    "status": "Подключено",
+    "count": 5,
+    "running": 5,
+    "containers": [
+      { "name": "nextcloud", "state": "up" },
+      { "name": "immich", "state": "up" },
+      { "name": "traefik", "state": "up" },
+      { "name": "grafana", "state": "up" },
+      { "name": "vaultwarden", "state": "up" }
+    ],
+    "resources_valid": true,
+    "cpu_pct": 18,
+    "ram_pct": 41,
+    "updated_uptime_s": 3718
+  },
+  "transmission": {
+    "enabled": true,
+    "configured": true,
+    "valid": true,
+    "online": true,
+    "url": "http://192.0.2.11:9091/transmission/rpc",
+    "user": "tablo",
+    "password_set": true,
+    "interval_s": 15,
+    "status": "Подключено",
+    "down_bps": 4200000,
+    "up_bps": 320000,
+    "active": 2,
+    "queued": 5,
+    "downloaded_bytes": 1200000000,
+    "total_bytes": 1800000000,
+    "torrent_name": "ubuntu-24.04.iso",
+    "progress_pct": 68,
+    "torrent_valid": true,
+    "updated_uptime_s": 3710
+  },
+  "opencode": {
+    "enabled": true,
+    "configured": true,
+    "valid": true,
+    "online": true,
+    "url": "http://192.0.2.13:8099/status",
+    "token_set": true,
+    "interval_s": 60,
+    "status": "Подключено",
+    "overall": "operational",
+    "stale": false,
+    "components": {
+      "inference": "operational",
+      "go": "operational"
+    },
+    "usage": {
+      "rolling": { "remaining": 72 },
+      "weekly": { "remaining": 82 },
+      "monthly": { "remaining": 95 }
+    },
+    "updated_uptime_s": 3700
+  },
   "pings": [
     { "label": "GW", "configured": true, "online": true, "ms": 1 },
-    { "label": "VPS", "configured": true, "online": true, "ms": 12 },
+    { "label": "WG", "configured": true, "online": true, "ms": 12 },
     { "label": "DNS", "configured": true, "online": true, "ms": 8 }
   ],
   "ota": {
-    "available": false,
-    "version": "1.0.6",
-    "status": "Установлена 1.0.6"
+    "available": false
   },
   "wifi": {
     "connected": true,
     "rssi": -52,
     "ip": "192.0.2.42"
   },
-  "fw_version": "1.0.6",
+  "rotation_enabled": true,
+  "rotation_interval_s": 30,
+  "purifier_interval_s": 300,
   "note": "Ночной режим включится в 23:00"
 }

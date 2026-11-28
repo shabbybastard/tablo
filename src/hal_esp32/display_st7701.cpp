@@ -139,6 +139,7 @@ Arduino_RGB_Display* s_gfx = nullptr;
 lv_display_t* s_lv_display = nullptr;
 uint16_t* s_draw_buf = nullptr;
 bool s_lvgl_active = false;
+bool s_flush_batch = false;
 
 void draw_message_line(const char* text, int y) {
   if (text == nullptr || text[0] == '\0') {
@@ -159,8 +160,21 @@ void lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area,
   if (s_gfx != nullptr) {
     const int32_t w = area->x2 - area->x1 + 1;
     const int32_t h = area->y2 - area->y1 + 1;
+    // For full-width bands (screen load/theme/modal) batch the cache
+    // write-backs so the panel does not see 20+ partial writes. Small label
+    // updates stay per-flush: a union of distant small areas would otherwise
+    // force a much larger write-back.
+    const bool large_area = w >= 400 || h >= 64;
+    if (!s_flush_batch && large_area) {
+      s_gfx->startWrite();
+      s_flush_batch = true;
+    }
     s_gfx->draw16bitRGBBitmap(area->x1, area->y1,
                               reinterpret_cast<uint16_t*>(px_map), w, h);
+    if (s_flush_batch && lv_display_flush_is_last(disp)) {
+      s_gfx->endWrite();
+      s_flush_batch = false;
+    }
   }
   lv_display_flush_ready(disp);
 }
@@ -275,10 +289,10 @@ lv_display_t* display_lvgl_create() {
     return nullptr;
   }
 
-  // One partial buffer: 480 x 16 RGB565 pixels = 15360 bytes, kept in
-  // internal DMA-capable RAM. 16 lines leave more internal heap for Wi-Fi,
-  // TLS and the web server; LVGL just flushes twice as often.
-  constexpr size_t kDrawBufPixels = board::LCD_WIDTH * 16;
+  // One partial buffer: 480 x 24 RGB565 pixels = 23040 bytes, kept in
+  // internal DMA-capable RAM. More lines reduce the number of flush callbacks
+  // on a full-screen redraw without starving Wi-Fi/TLS.
+  constexpr size_t kDrawBufPixels = board::LCD_WIDTH * 24;
   constexpr size_t kDrawBufBytes = kDrawBufPixels * sizeof(uint16_t);
   s_draw_buf = static_cast<uint16_t*>(heap_caps_malloc(
       kDrawBufBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));

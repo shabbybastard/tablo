@@ -19,6 +19,8 @@ struct SettingsScreen {
   lv_obj_t* night_switch = nullptr;
   lv_obj_t* schedule_button = nullptr;
   lv_obj_t* schedule_summary = nullptr;
+  lv_obj_t* brightness_modes_button = nullptr;
+  lv_obj_t* brightness_modes_summary = nullptr;
   lv_obj_t* footer = nullptr;
 
   bool brightness_override = false;
@@ -34,7 +36,8 @@ struct SettingsScreen {
 
 void settings_create(SettingsScreen& settings, lv_event_cb_t version_cb,
                      lv_event_cb_t gesture_cb, lv_event_cb_t menu_cb,
-                     lv_event_cb_t schedule_cb);
+                     lv_event_cb_t schedule_cb,
+                     lv_event_cb_t brightness_cb);
 void settings_update(SettingsScreen& settings, const AppState& state);
 
 }  // namespace ui

@@ -241,8 +241,8 @@ void wifi_create(WifiScreen& wifi, lv_event_cb_t version_cb,
   lv_obj_set_size(wifi.network_roller, 424, 140);
   lv_roller_set_options(wifi.network_roller, "Сканирование...",
                         LV_ROLLER_MODE_NORMAL);
-  lv_roller_set_visible_row_count(wifi.network_roller, 3);
   style_roller(wifi.network_roller);
+  lv_roller_set_visible_row_count(wifi.network_roller, 3);
 
   wifi.status_label = make_label(panel, "", &theme().muted14);
   lv_obj_set_pos(wifi.status_label, 16, 184);

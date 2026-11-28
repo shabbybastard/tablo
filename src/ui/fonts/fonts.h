@@ -65,10 +65,14 @@
 extern "C" {
 #endif
 
+LV_FONT_DECLARE(ui_font_12)
 LV_FONT_DECLARE(ui_font_14)
 LV_FONT_DECLARE(ui_font_14_bold)
+LV_FONT_DECLARE(ui_font_16_bold)
 LV_FONT_DECLARE(ui_font_18)
+LV_FONT_DECLARE(ui_font_18_bold)
 LV_FONT_DECLARE(ui_font_28)
+LV_FONT_DECLARE(ui_font_100_bold)
 
 #ifdef __cplusplus
 }

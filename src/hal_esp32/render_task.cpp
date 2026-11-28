@@ -9,6 +9,7 @@
 #include "core/state_store.h"
 #include "log_ring.h"
 #include "ui/ui.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
@@ -42,7 +43,9 @@ void render_resume() { g_render_paused.store(false, std::memory_order_release); 
 namespace {
 void render_task(void*) {
   uint32_t last_ui = 0;
+  uint32_t last_stack_log = 0;
   while (true) {
+    watchdog_kick(WatchdogTask::Render);
     if (g_render_paused.load(std::memory_order_acquire)) {
       xSemaphoreGive(g_render_ack);
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -53,7 +56,13 @@ void render_task(void*) {
       last_ui = millis();
       ui_update(g_state.snapshot());
     }
-    vTaskDelay(pdMS_TO_TICKS(5));
+    if (millis() - last_stack_log > 10000U) {
+      last_stack_log = millis();
+      LOGI("render: stack free %u",
+           static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    }
+    // 2 ms keeps the 24 ms LVGL refresh timer from being quantized to 25 ms.
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 }  // namespace
@@ -67,7 +76,13 @@ void render_task_start() {
     return;
   }
   g_render_started.store(true, std::memory_order_release);
-  xTaskCreatePinnedToCore(render_task, "lvgl", 8192, nullptr, 2, nullptr, 1);
+  // AppState grew with the two dashboards and external-service data; keep
+  // enough headroom for the snapshot copy plus LVGL's call stack.
+  if (xTaskCreatePinnedToCore(render_task, "lvgl", 16384, nullptr, 2, nullptr,
+                              1) != pdPASS) {
+    g_render_started.store(false, std::memory_order_release);
+    LOGE("render: task creation failed");
+  }
 }
 
 }  // namespace tablo

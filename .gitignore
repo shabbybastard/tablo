@@ -12,6 +12,9 @@ include/secrets.h
 # Local agent instructions (kept out of the repository by project request)
 AGENTS.md
 
+# Local audit reports
+audit/
+
 # Generated WASM preview artifacts
 preview/tablo.js
 preview/tablo.wasm
@@ -21,6 +24,10 @@ preview/*.map
 
 # Host tests
 tests/host/build/
+
+# Python cache
+__pycache__/
+*.pyc
 
 # OS noise
 .DS_Store

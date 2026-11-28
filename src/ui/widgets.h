@@ -11,6 +11,12 @@ namespace ui {
 lv_obj_t* make_label(lv_obj_t* parent, const char* text, const lv_style_t* style);
 void set_label_text(lv_obj_t* label, const char* text);
 void set_label_text_safe(lv_obj_t* label, const char* text);
+/** Style setters that skip LVGL invalidation when the value is unchanged. */
+void set_bg_color_if_changed(lv_obj_t* obj, lv_color_t color,
+                             lv_style_selector_t selector = 0);
+void set_text_color_if_changed(lv_obj_t* obj, lv_color_t color,
+                               lv_style_selector_t selector = 0);
+void set_text_font_if_changed(lv_obj_t* obj, const lv_font_t* font);
 void sanitize_text(const char* in, char* out, size_t out_size);
 
 lv_obj_t* make_card(lv_obj_t* parent, int32_t x, int32_t y, int32_t w, int32_t h);

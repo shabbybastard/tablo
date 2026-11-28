@@ -1,0 +1,15 @@
+FROM python:3.12-alpine
+
+RUN apk add --no-cache ca-certificates
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+COPY opencode_status_proxy.py /app/opencode_status_proxy.py
+
+USER nobody
+EXPOSE 8099
+
+ENTRYPOINT ["python3", "/app/opencode_status_proxy.py"]
+CMD ["--host", "0.0.0.0"]

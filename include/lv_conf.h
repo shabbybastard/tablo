@@ -15,7 +15,7 @@
 /*====================
    MEMORY SETTINGS
  *====================*/
-#define LV_MEM_SIZE (192U * 1024U)
+#define LV_MEM_SIZE (256U * 1024U)
 
 // The ESP32 build keeps LVGL objects in PSRAM, leaving internal RAM for
 // Wi-Fi, TLS and the web server. Native/WASM builds keep the static pool.
@@ -31,9 +31,16 @@
    HAL SETTINGS
  *====================*/
 #define LV_DPI_DEF 130
-#define LV_DEF_REFR_PERIOD 30
+/* The RGB panel is ~42.3 Hz at the proven 12 MHz PCLK; 24 ms avoids the
+ * 50/42 Hz beat pattern. The touch read timer is overridden to 10 ms. */
+#define LV_DEF_REFR_PERIOD 24
+#define LV_THEME_DEFAULT_TRANSITION_TIME 0
 #define LV_USE_OS LV_OS_NONE
 #define LV_USE_LOG 0
+
+/* Cache card/modal shadow corners; the settings and dashboard screens redraw
+ * several same-sized cards, and recomputing the blur each time is expensive. */
+#define LV_DRAW_SW_SHADOW_CACHE_SIZE 64
 
 /*====================
    FONTS

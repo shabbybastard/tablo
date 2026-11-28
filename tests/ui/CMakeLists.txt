@@ -56,6 +56,16 @@ target_compile_definitions(tablo_ui_test PRIVATE
   "TABLO_MOCK_DATA_PATH=\"${PROJECT_ROOT}/preview/mock_data.json\""
 )
 
+file(STRINGS "${PROJECT_ROOT}/VERSION" TABLO_VERSION LIMIT_COUNT 1)
+string(STRIP "${TABLO_VERSION}" TABLO_VERSION)
+if(NOT TABLO_VERSION)
+  set(TABLO_VERSION "0.0.0-dev")
+endif()
+target_compile_definitions(tablo_ui_test PRIVATE
+  "FW_VERSION=\"${TABLO_VERSION}\""
+  "TABLO_EXPECTED_VERSION=\"${TABLO_VERSION}\""
+)
+
 target_compile_options(tablo_ui_test PRIVATE -Wall -Wextra)
 target_link_libraries(tablo_ui_test PRIVATE lvgl)
 

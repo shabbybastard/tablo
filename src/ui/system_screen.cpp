@@ -125,6 +125,14 @@ void system_screen_create(SystemScreen& s, lv_event_cb_t version_cb,
 void system_screen_update(SystemScreen& s, const AppState& state) {
   status_bar_update(s.status, state);
 
+  if (s.reboot_button != nullptr) {
+    if (state.ota.downloading) {
+      lv_obj_add_state(s.reboot_button, LV_STATE_DISABLED);
+    } else {
+      lv_obj_remove_state(s.reboot_button, LV_STATE_DISABLED);
+    }
+  }
+
   char buffer[96];
   if (state.ip[0] != '\0') {
     std::snprintf(buffer, sizeof(buffer), "%s", state.ip);

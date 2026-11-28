@@ -85,6 +85,9 @@ bool parse_version_parts(const char* text, uint32_t* parts, size_t& count) {
       break;
     }
   }
+  if (*p != '\0' && *p != '-' && *p != '+') {
+    return false;
+  }
   return count > 0;
 }
 
@@ -97,6 +100,16 @@ bool parse_manifest(const char* json, size_t len, ManifestInfo& out) {
   }
 
   ManifestInfo manifest;
+  const int version_len = doc.get_string_length("version");
+  const int bin_url_len = doc.get_string_length("bin_url");
+  const int sha_len = doc.get_string_length("sha256");
+  if (version_len <= 0 ||
+      version_len >= static_cast<int>(sizeof(manifest.version)) ||
+      bin_url_len < 8 ||
+      bin_url_len >= static_cast<int>(sizeof(manifest.bin_url)) ||
+      sha_len != static_cast<int>(sizeof(manifest.sha256) - 1)) {
+    return false;
+  }
   if (!doc.get_string("version", manifest.version, sizeof(manifest.version)) ||
       manifest.version[0] == '\0') {
     return false;
@@ -166,6 +179,21 @@ bool parse_openmeteo_weather(const char* json, size_t len, WeatherInfo& out) {
             wmo_condition_ru(static_cast<int>(weather_code)));
   weather.status[0] = '\0';
   weather.valid = true;
+
+  long humidity = 0;
+  if (doc.get_int("current.relative_humidity_2m", humidity)) {
+    if (humidity < 0) {
+      humidity = 0;
+    } else if (humidity > 100) {
+      humidity = 100;
+    }
+    weather.humidity = static_cast<int16_t>(humidity);
+  }
+
+  long wind = 0;
+  if (doc.get_int("current.wind_speed_10m", wind)) {
+    weather.wind_ms = clamp_int16(wind);
+  }
 
   out = weather;
   return true;

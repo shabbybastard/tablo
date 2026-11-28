@@ -10,11 +10,13 @@
 
 #include "backlight.h"
 #include "boot_guard.h"
+#include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "core/version.h"
 #include "http_client.h"
 #include "log_ring.h"
 #include "render.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
@@ -97,7 +99,9 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
     return false;
   }
 
-  LOGI("ota: downloading %s", manifest.bin_url);
+  char safe_url[256] = {};
+  redact_url_for_display(manifest.bin_url, safe_url, sizeof(safe_url));
+  LOGI("ota: downloading %s", safe_url);
   ota.downloading = true;
   ota.progress = 0;
   snprintf(ota.status, sizeof(ota.status), "Загрузка %s", manifest.version);
@@ -111,6 +115,14 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
     return false;
   }
   backlight_set(0);
+  if (!backlight_is_off()) {
+    snprintf(ota.status, sizeof(ota.status), "Подсветка не выключилась");
+    ota.downloading = false;
+    publish_ota(ota);
+    render_resume();
+    apply_current_backlight();
+    return false;
+  }
 
   WiFiClientSecure client;
   client.setHandshakeTimeout(8);
@@ -161,6 +173,7 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
   uint32_t last_data = millis();
   Stream* stream = http.getStreamPtr();
   while (stream && (http.connected() || stream->available())) {
+    watchdog_kick(WatchdogTask::Net);
     const int n = stream->readBytes(buf, sizeof(buf));
     if (n <= 0) {
       if (!http.connected()) break;

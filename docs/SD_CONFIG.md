@@ -43,8 +43,10 @@
 Если `config_version` указан — он должен быть `1`; если поля нет, оно
 считается равным `1`. Неизвестные ключи игнорируются. Файл
 **полностью заменяет** настройки: отсутствующий ключ = значение по умолчанию,
-пустая строка = пустое значение. Все строки в UTF-8, без управляющих
-символов.
+пустая строка = пустое значение. Исключение — секреты (`purifier_token`,
+`docker_token`, `transmission_password`, `opencode_token`): пустая строка
+оставляет уже сохранённый секрет, как и в веб-форме. Все строки в UTF-8, без
+управляющих символов.
 
 | Ключ | Тип | Обязателен | Примечание |
 |---|---|---|---|
@@ -64,7 +66,26 @@
 | `purifier_enabled` | bool | нет | опрос очистителя Xiaomi |
 | `purifier_ip` | string | нет | IPv4 очистителя |
 | `purifier_token` | string | нет | 32 hex-символа; хранить в секрете |
-| `brightness` | integer | нет | 10…100 |
+| `purifier_interval_s` | integer | нет | 60…3600, по умолчанию 300 |
+| `rotation_enabled` | bool | нет | автопереключение главных экранов |
+| `rotation_interval_s` | integer | нет | 10…300, по умолчанию 30 |
+| `docker_enabled` | bool | нет | показывать Docker-контейнеры |
+| `docker_url` | string | нет | `http://` или `https://`, например `http://192.0.2.10:2375`; userinfo в URL запрещён |
+| `docker_token` | string | нет | Bearer-токен, до 63 байт |
+| `docker_interval_s` | integer | нет | 30…3600, по умолчанию 60 |
+| `docker_selected` | string | нет | имена контейнеров через запятую, до 5; пусто — первые 5 |
+| `transmission_enabled` | bool | нет | показывать Transmission |
+| `transmission_url` | string | нет | RPC URL, например `http://192.0.2.11:9091/transmission/rpc` |
+| `transmission_user` | string | нет | Basic Auth user, до 31 байта |
+| `transmission_password` | string | нет | Basic Auth password, до 63 байт |
+| `transmission_interval_s` | integer | нет | 10…600, по умолчанию 15 |
+| `opencode_enabled` | bool | нет | показывать статус OpenCode |
+| `opencode_url` | string | нет | локальный прокси, например `http://192.0.2.13:8099/status` |
+| `opencode_token` | string | нет | Bearer-токен, до 63 байт |
+| `opencode_interval_s` | integer | нет | 30…3600, по умолчанию 60 |
+| `brightness` | integer | нет | дневная яркость, 0…100, по умолчанию 80 |
+| `evening_brightness` | integer | нет | яркость вечера, 0…100, по умолчанию 48 |
+| `night_brightness` | integer | нет | яркость ночи, 0…100, по умолчанию 20 |
 | `night_mode` | bool | нет | ручной ночной режим |
 | `auto_ota` | bool | нет | |
 | `weather_enabled` | bool | нет | загружать погоду и AQI |
@@ -76,13 +97,14 @@
 
 Максимальный размер файла — 8 КиБ. Поддерживаются UTF-8 BOM и переводы строк
 CRLF. JSON-комментарии не поддерживаются. Для расписания требуется порядок
-`day_start < evening_start < night_start`; вечер и ночь используют 60% и 25%
-дневной яркости.
+`day_start < evening_start < night_start`; яркость дня, вечера и ночи задаётся
+по шкале 0–100%, где 0% выключает подсветку, а 1–100% — рабочий диапазон.
+Вернуть экран после 0% можно через веб-страницу `/config`.
 
 ## Безопасность
 
-В `tablo-config.json` пароли и токен очистителя хранятся в открытом виде.
-Не оставляйте карту с реальными секретами в устройстве после импорта и не
-публикуйте файл.
+В `tablo-config.json` пароли, токен очистителя, токены Docker/OpenCode и
+пароль Transmission хранятся в открытом виде. Не оставляйте карту с реальными
+секретами в устройстве после импорта и не публикуйте файл.
 `tablo-config.example.json` содержит только пустые значения и не включает
 `secrets.h` из прошивки.

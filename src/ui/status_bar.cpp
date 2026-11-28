@@ -89,9 +89,11 @@ void status_bar_update(StatusBar& bar, const AppState& state) {
   set_label_text(bar.version, buffer);
 
   const bool update_available = state.ota.available || state.ota.downloading;
-  lv_obj_set_style_text_color(bar.version, update_available ? p.red : p.accent, 0);
-  lv_obj_set_style_text_font(
-      bar.version, update_available ? &ui_font_14_bold : &ui_font_14, 0);
+  set_text_color_if_changed(bar.version,
+                            update_available ? p.red : p.accent);
+  set_text_font_if_changed(bar.version,
+                           update_available ? &ui_font_14_bold
+                                            : &ui_font_14);
 }
 
 }  // namespace ui

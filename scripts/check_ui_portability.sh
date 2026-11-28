@@ -3,14 +3,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if grep -RInE '#include[[:space:]]*[<"](Arduino|WiFi|ESPmDNS|Preferences|WebServer|Update|NetworkClient|esp_[^"]*|driver/|freertos/)' src/ui src/core; then
-  echo "UI/core portability check failed: Arduino/ESP-IDF include found" >&2
+fail() {
+  echo "UI/core portability check failed: $*" >&2
   exit 1
-fi
+}
 
-if grep -RInE '\b(esp_|xTaskCreate|vTaskDelay|millis\(|delay\()' src/ui src/core; then
-  echo "UI/core portability check failed: platform call found" >&2
-  exit 1
-fi
+check_no_matches() {
+  local pattern="$1"
+  local message="$2"
+  local matches rc
+  set +e
+  matches="$(grep -RInE "$pattern" src/ui src/core)"
+  rc=$?
+  set -e
+  if [[ $rc -eq 0 ]]; then
+    echo "$matches" >&2
+    fail "$message"
+  fi
+  [[ $rc -eq 1 ]] || fail "grep error while checking $message"
+}
+
+check_no_matches '#include[[:space:]]*[<"](Arduino|WiFi|ESPmDNS|Preferences|WebServer|Update|NetworkClient|NetworkServer|HTTPClient|FS|SPI|Wire|SD|esp_[^"]*|driver/|freertos/)' 'Arduino/ESP-IDF include found'
+check_no_matches '\b(esp_|xTaskCreate|vTaskDelay|millis\(|delay\(|Serial\.|pinMode\(|digitalWrite\(|analogRead\(|ledc)' 'platform call found'
 
 echo "UI/core portability check: OK"

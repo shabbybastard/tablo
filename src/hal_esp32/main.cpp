@@ -25,8 +25,15 @@
 #include "setup_flow.h"
 #include "touch.h"
 #include "ui/ui.h"
+#include "watchdog.h"
 #include "web_server.h"
 #include "wifi_manager.h"
+
+// Keep a freshly installed OTA image in PENDING_VERIFY until the application
+// has passed its own short self-test. The Arduino core calls the weak
+// verifyOta() during initArduino(), before setup(); returning true here defers
+// that decision to loop() below.
+extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
 tablo::NvsSettings g_settings;
@@ -51,15 +58,32 @@ void copy_text(char* dst, size_t cap, const char* src) {
 [[noreturn]] void rescue_mode(tablo::NvsSettings& settings) {
   LOGE("RESCUE MODE: LVGL and API workers are disabled");
   tablo::backlight_init();
+  tablo::backlight_set(0);
+
+  tablo::WifiManager wifi(settings);
+  wifi.begin_rescue();
+
+  // Recovery web lives on :81, so the captive portal on :80 cannot block it.
+  tablo::WebServerService web(settings, 81);
+  web.begin(true);
+
   const bool display_ok = tablo::display_begin();
   tablo::backlight_set(display_ok ? 20 : 0);
   if (display_ok) {
-    tablo::display_show_message("RESCUE MODE", "update / logs only", "wifi setup...");
+    if (wifi.portal_active()) {
+      tablo::display_show_message("RESCUE MODE", wifi.ap_name(),
+                                  wifi.ap_password());
+    } else {
+      char url[64];
+      const String ip = wifi.connected() ? wifi.ip() : WiFi.softAPIP().toString();
+      std::snprintf(url, sizeof(url), "http://%s:81/update", ip.c_str());
+      tablo::display_show_message("RESCUE MODE", url, "logs: /logs");
+    }
+  } else if (wifi.portal_active()) {
+    // With a dead display the only way to join the rescue AP is the UART.
+    Serial.printf("[rescue] AP %s password %s\n", wifi.ap_name(),
+                  wifi.ap_password());
   }
-  tablo::WifiManager wifi(settings);
-  wifi.begin(true, true);
-  tablo::WebServerService web(settings);
-  web.begin(true);
   while (true) {
     wifi.loop();
     web.loop();
@@ -70,6 +94,8 @@ void copy_text(char* dst, size_t cap, const char* src) {
 void fill_initial_state(const tablo::Settings& settings) {
   tablo::AppState state;
   state.brightness = settings.brightness;
+  state.evening_brightness = settings.evening_brightness;
+  state.night_brightness = settings.night_brightness;
   state.schedule = settings.schedule;
   state.date_format = settings.date_format;
   state.weather_enabled = settings.weather_enabled;
@@ -86,6 +112,9 @@ void fill_initial_state(const tablo::Settings& settings) {
   }
   copy_text(state.fw_version, sizeof(state.fw_version), tablo::kFwVersion);
   copy_text(state.note, sizeof(state.note), settings.note);
+  state.rotation_enabled = settings.rotation_enabled;
+  state.rotation_interval_s = settings.rotation_interval_s;
+  state.purifier_interval_s = settings.purifier_interval_s;
 
   state.external.enabled = settings.purifier_enabled;
   copy_text(state.external.ip, sizeof(state.external.ip),
@@ -102,6 +131,65 @@ void fill_initial_state(const tablo::Settings& settings) {
              "Не настроено");
   } else {
     snprintf(state.external.status, sizeof(state.external.status),
+             "Ожидание опроса");
+  }
+
+  state.docker.enabled = settings.docker_enabled;
+  copy_text(state.docker.url, sizeof(state.docker.url), settings.docker_url);
+  state.docker.token_set = settings.docker_token[0] != '\0';
+  state.docker.interval_s = settings.docker_interval_s;
+  const uint8_t selected_count =
+      settings.docker_selected_count < 5 ? settings.docker_selected_count : 5;
+  state.docker.selected_count = selected_count;
+  for (uint8_t i = 0; i < selected_count; ++i) {
+    copy_text(state.docker.selected[i], sizeof(state.docker.selected[i]),
+              settings.docker_selected[i]);
+  }
+  state.docker.configured =
+      tablo::settings_valid_url(settings.docker_url);
+  if (!state.docker.enabled) {
+    snprintf(state.docker.status, sizeof(state.docker.status), "Выключено");
+  } else if (!state.docker.configured) {
+    snprintf(state.docker.status, sizeof(state.docker.status), "Не настроено");
+  } else {
+    snprintf(state.docker.status, sizeof(state.docker.status),
+             "Ожидание опроса");
+  }
+
+  state.transmission.enabled = settings.transmission_enabled;
+  copy_text(state.transmission.url, sizeof(state.transmission.url),
+            settings.transmission_url);
+  copy_text(state.transmission.user, sizeof(state.transmission.user),
+            settings.transmission_user);
+  state.transmission.password_set = settings.transmission_password[0] != '\0';
+  state.transmission.interval_s = settings.transmission_interval_s;
+  state.transmission.configured =
+      tablo::settings_valid_url(settings.transmission_url);
+  if (!state.transmission.enabled) {
+    snprintf(state.transmission.status, sizeof(state.transmission.status),
+             "Выключено");
+  } else if (!state.transmission.configured) {
+    snprintf(state.transmission.status, sizeof(state.transmission.status),
+             "Не настроено");
+  } else {
+    snprintf(state.transmission.status, sizeof(state.transmission.status),
+             "Ожидание опроса");
+  }
+
+  state.opencode.enabled = settings.opencode_enabled;
+  copy_text(state.opencode.url, sizeof(state.opencode.url),
+            settings.opencode_url);
+  state.opencode.token_set = settings.opencode_token[0] != '\0';
+  state.opencode.interval_s = settings.opencode_interval_s;
+  state.opencode.configured =
+      tablo::settings_valid_url(settings.opencode_url);
+  if (!state.opencode.enabled) {
+    snprintf(state.opencode.status, sizeof(state.opencode.status), "Выключено");
+  } else if (!state.opencode.configured) {
+    snprintf(state.opencode.status, sizeof(state.opencode.status),
+             "Не настроено");
+  } else {
+    snprintf(state.opencode.status, sizeof(state.opencode.status),
              "Ожидание опроса");
   }
 
@@ -187,7 +275,6 @@ void apply_pending_sd() {
   if (!g_settings.set_sd_config_hash(g_pending_sd_hash)) {
     LOGW("sd: settings saved, but config hash was not persisted");
   }
-  tablo::boot_guard_mark_stable();
   LOGI("sd: config applied from UI, ssid='%s', hash=%08lx",
        g_pending_sd.wifi_ssid,
        static_cast<unsigned long>(g_pending_sd_hash));
@@ -256,6 +343,14 @@ void setup() {
     LOGI("boot: running from %s at 0x%06lx", running->label,
          static_cast<unsigned long>(running->address));
   }
+#ifdef TABLO_OTA_ROLLBACK_TEST
+  if (running != nullptr &&
+      running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) {
+    LOGE("ota test: crashing pending ota_1 image");
+    delay(500);
+    abort();
+  }
+#endif
   const size_t psram_bytes = esp_psram_get_size();
   LOGI("boot: PSRAM %u MB", static_cast<unsigned>(psram_bytes / (1024U * 1024U)));
   if (tablo::qemu_detected()) {
@@ -281,7 +376,10 @@ void setup() {
           ? tablo::display_mode_for(settings.schedule, 0, false)
           : (settings.night_mode ? tablo::DisplayMode::Night
                                  : tablo::DisplayMode::Day);
-  tablo::backlight_set(tablo::brightness_for_mode(settings.brightness, initial_mode));
+  tablo::backlight_set(tablo::brightness_to_duty_percent(
+      tablo::brightness_for_mode(settings.brightness, initial_mode,
+                                 settings.evening_brightness,
+                                 settings.night_brightness)));
 
   bool ui_ready = false;
   bool touch_ok = false;
@@ -304,6 +402,7 @@ void setup() {
       tablo::ui_init(setup_active);
       tablo::touch_lvgl_create();
       tablo::platform_bind(&g_settings, nullptr);
+      tablo::ui_update(tablo::g_state.snapshot());
       tablo::render_task_start();
       LOGI("lvgl: UI ready %dx%d", tablo::board::LCD_WIDTH,
            tablo::board::LCD_HEIGHT);
@@ -332,25 +431,36 @@ void setup() {
                              g_wifi->ip().c_str());
 
   g_net = new tablo::NetWorker(g_settings, *g_wifi);
-  tablo::platform_bind(&g_settings, g_net);
   g_net->begin();
+  tablo::platform_bind(&g_settings, g_net);
 
   if (ui_ready && !tablo::qemu_detected()) {
     g_sd = new tablo::SdConfigService(g_settings);
     g_sd->begin(true);
   }
 
-  if (ui_ready) {
-    tablo::ui_update(tablo::g_state.snapshot());
-  }
   g_ready_ms = millis();
+  tablo::watchdog_begin();
   LOGI("boot: services started");
 }
 
 void loop() {
+  tablo::watchdog_kick(tablo::WatchdogTask::Main);
   if (!g_stable_announced && g_ready_ms != 0 &&
       static_cast<uint32_t>(millis() - g_ready_ms) > 10000U) {
     tablo::boot_guard_mark_stable();
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+    if (running != nullptr &&
+        esp_ota_get_state_partition(running, &ota_state) == ESP_OK &&
+        ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+      const esp_err_t result = esp_ota_mark_app_valid_cancel_rollback();
+      if (result == ESP_OK) {
+        LOGI("ota: image confirmed after 10 s self-test");
+      } else {
+        LOGE("ota: failed to confirm image (%d)", static_cast<int>(result));
+      }
+    }
     g_stable_announced = true;
   }
   static uint32_t last_system_ms = 0;

@@ -201,8 +201,14 @@ void update_modal_update(UpdateModal& m, const AppState& state) {
     set_label_text(m.status, buffer);
     lv_obj_add_state(m.update_button, LV_STATE_DISABLED);
   } else if (m.installing) {
-    if (!state.ota.available) {
-      remove_flags(m.progress, LV_OBJ_FLAG_HIDDEN);
+    remove_flags(m.progress, LV_OBJ_FLAG_HIDDEN);
+    if (state.ota.error || !state.ota.available) {
+      lv_bar_set_value(m.progress, 0, LV_ANIM_OFF);
+      set_label_text_safe(
+          m.status,
+          state.ota.status[0] != '\0' ? state.ota.status
+                                      : "Ошибка обновления");
+    } else {
       lv_bar_set_value(m.progress, 100, LV_ANIM_OFF);
       if (state.ota.status[0] != '\0') {
         set_label_text_safe(m.status, state.ota.status);
@@ -210,6 +216,8 @@ void update_modal_update(UpdateModal& m, const AppState& state) {
         set_label_text(m.status, "Обновление завершено");
       }
     }
+    m.installing = false;
+    lv_obj_remove_state(m.update_button, LV_STATE_DISABLED);
   }
 }
 

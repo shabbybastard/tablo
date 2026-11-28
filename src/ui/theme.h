@@ -19,6 +19,7 @@ struct Palette {
   lv_color_t green;
   lv_color_t red;
   lv_color_t amber;
+  lv_color_t orange;
   lv_color_t blue;
   lv_color_t dark_text;
 };
@@ -34,14 +35,17 @@ struct Theme {
   lv_style_t divider;
 
   lv_style_t text14;
+  lv_style_t text16_bold;
   lv_style_t text18;
+  lv_style_t text18_bold;
   lv_style_t text28;
+  lv_style_t muted12;
   lv_style_t muted14;
   lv_style_t muted18;
   lv_style_t accent14;
   lv_style_t accent18;
   lv_style_t accent28;
-  lv_style_t clock48;
+  lv_style_t clock;
 
   lv_style_t pill;
   lv_style_t dot_active;
@@ -70,6 +74,12 @@ void theme_init();
 
 /** Swap the palette. Safe to call while the UI is running. */
 void theme_apply(DisplayMode mode);
+
+/**
+ * Track a top-level screen so theme_apply() can repaint local palette colours
+ * inside it. Screens are deduplicated; deleted screens are skipped safely.
+ */
+void theme_register_screen(lv_obj_t* screen);
 
 Theme& theme();
 const Palette& palette();

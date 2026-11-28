@@ -29,8 +29,22 @@ bool night_schedule_valid(const NightSchedule& schedule);
 DisplayMode display_mode_for(const NightSchedule& schedule,
                              uint16_t minute_of_day, bool time_valid);
 
-/** Effective backlight for a mode. Evening/night scale the day brightness. */
-uint8_t brightness_for_mode(uint8_t day_brightness, DisplayMode mode);
+/** Lowest hardware duty that keeps the panel backlight on. */
+constexpr uint8_t kMinBacklightDutyPercent = 14;
+
+/** Clamp a user-facing brightness percentage to 0..100. */
+uint8_t clamp_brightness_percent(uint8_t percent);
+
+/** Map 0..100 UI brightness to the panel: 0 = off, 1..100 = 14..100 duty. */
+uint8_t brightness_to_duty_percent(uint8_t percent);
+
+/** Map an old raw duty percentage back to the calibrated 0..100 scale. */
+uint8_t duty_to_brightness_percent(uint8_t duty_percent);
+
+/** Effective logical backlight (0..100) for a mode. */
+uint8_t brightness_for_mode(uint8_t day_brightness, DisplayMode mode,
+                            uint8_t evening_brightness = 48,
+                            uint8_t night_brightness = 20);
 
 /** "HH:MM" / "H:MM" parser and formatter (minutes since midnight). */
 bool parse_hhmm(const char* text, uint16_t& minutes);

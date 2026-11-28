@@ -19,11 +19,7 @@ void brightness_changed_cb(lv_event_t* event) {
     return;
   }
   int value = lv_slider_get_value(settings->slider);
-  if (value < 10) {
-    value = 10;
-  } else if (value > 100) {
-    value = 100;
-  }
+  value = clamp_brightness_percent(static_cast<uint8_t>(value));
   char buffer[12];
   std::snprintf(buffer, sizeof(buffer), "%d%%", value);
   set_label_text(settings->brightness_value, buffer);
@@ -67,11 +63,12 @@ lv_obj_t* make_nav_row(lv_obj_t* parent, int32_t y, const char* caption,
 
   lv_obj_t* label = make_label(button, caption, &theme().text18);
   lv_obj_set_pos(label, 10, 9);
-  lv_obj_set_size(label, 150, 26);
+  lv_obj_set_size(label, 180, 26);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
 
   *summary = make_label(button, "", &theme().muted14);
-  lv_obj_set_pos(*summary, 150, 11);
-  lv_obj_set_size(*summary, 236, 22);
+  lv_obj_set_pos(*summary, 180, 11);
+  lv_obj_set_size(*summary, 196, 22);
   lv_obj_set_style_text_align(*summary, LV_TEXT_ALIGN_RIGHT, 0);
   lv_label_set_long_mode(*summary, LV_LABEL_LONG_MODE_DOTS);
 
@@ -84,7 +81,8 @@ lv_obj_t* make_nav_row(lv_obj_t* parent, int32_t y, const char* caption,
 
 void settings_create(SettingsScreen& s, lv_event_cb_t version_cb,
                      lv_event_cb_t gesture_cb, lv_event_cb_t menu_cb,
-                     lv_event_cb_t schedule_cb) {
+                     lv_event_cb_t schedule_cb,
+                     lv_event_cb_t brightness_cb) {
   lv_obj_t* scr = lv_obj_create(nullptr);
   lv_obj_remove_style_all(scr);
   lv_obj_add_style(scr, &theme().screen, 0);
@@ -115,7 +113,7 @@ void settings_create(SettingsScreen& s, lv_event_cb_t version_cb,
   s.slider = lv_slider_create(panel);
   lv_obj_set_pos(s.slider, 20, 58);
   lv_obj_set_size(s.slider, 416, 8);
-  lv_slider_set_range(s.slider, 10, 100);
+  lv_slider_set_range(s.slider, 0, 100);
   lv_slider_set_value(s.slider, 80, LV_ANIM_OFF);
   lv_obj_add_style(s.slider, &theme().slider_track, LV_PART_MAIN);
   lv_obj_add_style(s.slider, &theme().slider_indicator, LV_PART_INDICATOR);
@@ -147,8 +145,12 @@ void settings_create(SettingsScreen& s, lv_event_cb_t version_cb,
 
   s.schedule_button = make_nav_row(panel, 160, "Расписание", schedule_cb, &s,
                                    &s.schedule_summary);
+  s.brightness_modes_button =
+      make_nav_row(panel, 204, "Яркость режимов", brightness_cb, &s,
+                   &s.brightness_modes_summary);
 
-  lv_obj_t* hint = make_label(panel, "Настройки сохраняются автоматически",
+  lv_obj_t* hint = make_label(panel,
+                              "0% выключает подсветку · настройки сохраняются",
                               &theme().muted14);
   lv_obj_set_pos(hint, 20, 260);
   lv_obj_set_size(hint, 416, 18);
@@ -174,14 +176,14 @@ void settings_update(SettingsScreen& s, const AppState& state) {
   std::snprintf(buffer, sizeof(buffer), "%s / %s / %s%s", evening, night, day,
                 state.schedule.enabled ? "  авто" : "");
   set_label_text_safe(s.schedule_summary, buffer);
+  std::snprintf(buffer, sizeof(buffer), "%u%% / %u%% / %u%%",
+                static_cast<unsigned>(state.brightness),
+                static_cast<unsigned>(state.evening_brightness),
+                static_cast<unsigned>(state.night_brightness));
+  set_label_text_safe(s.brightness_modes_summary, buffer);
 
   /* Never pull the slider back while the user is holding it. */
-  int desired_brightness = state.brightness;
-  if (desired_brightness < 10) {
-    desired_brightness = 10;
-  } else if (desired_brightness > 100) {
-    desired_brightness = 100;
-  }
+  int desired_brightness = clamp_brightness_percent(state.brightness);
 
   if (s.brightness_override) {
     if (desired_brightness == s.brightness_desired ||

@@ -29,21 +29,45 @@ DisplayMode display_mode_for(const NightSchedule& schedule,
   return DisplayMode::Day;
 }
 
-uint8_t brightness_for_mode(uint8_t day_brightness, DisplayMode mode) {
-  if (day_brightness > 100) {
-    day_brightness = 100;
+uint8_t clamp_brightness_percent(uint8_t percent) {
+  return percent > 100 ? 100 : percent;
+}
+
+uint8_t brightness_to_duty_percent(uint8_t percent) {
+  percent = clamp_brightness_percent(percent);
+  if (percent == 0) {
+    return 0;
   }
+  constexpr uint16_t kDutyRange = 100 - kMinBacklightDutyPercent;
+  return static_cast<uint8_t>(
+      kMinBacklightDutyPercent +
+      (static_cast<uint16_t>(percent - 1U) * kDutyRange + 49U) / 99U);
+}
+
+uint8_t duty_to_brightness_percent(uint8_t duty_percent) {
+  if (duty_percent <= kMinBacklightDutyPercent - 1U) {
+    return 0;
+  }
+  if (duty_percent > 100) {
+    duty_percent = 100;
+  }
+  constexpr uint16_t kDutyRange = 100 - kMinBacklightDutyPercent;
+  return static_cast<uint8_t>(
+      1U + (static_cast<uint16_t>(duty_percent - kMinBacklightDutyPercent) * 99U +
+            kDutyRange / 2U) /
+               kDutyRange);
+}
+
+uint8_t brightness_for_mode(uint8_t day_brightness, DisplayMode mode,
+                            uint8_t evening_brightness,
+                            uint8_t night_brightness) {
+  uint8_t value = day_brightness;
   if (mode == DisplayMode::Evening) {
-    const uint8_t value = static_cast<uint8_t>(
-        static_cast<uint16_t>(day_brightness) * 60U / 100U);
-    return value < 10 ? 10 : value;
+    value = evening_brightness;
+  } else if (mode == DisplayMode::Night) {
+    value = night_brightness;
   }
-  if (mode == DisplayMode::Night) {
-    const uint8_t value = static_cast<uint8_t>(
-        static_cast<uint16_t>(day_brightness) * 25U / 100U);
-    return value < 5 ? 5 : value;
-  }
-  return day_brightness;
+  return clamp_brightness_percent(value);
 }
 
 bool parse_hhmm(const char* text, uint16_t& minutes) {

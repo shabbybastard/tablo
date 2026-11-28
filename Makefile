@@ -2,7 +2,7 @@ PIO ?= pio
 PY ?= python3
 UI_TEST_BUILD ?= build/ui-test
 
-.PHONY: all fw wasm preview serve deps test test-ui test-fw test-all check clean
+.PHONY: all fw wasm preview serve deps test test-ui test-fw test-ota test-all check clean
 
 all: fw wasm
 
@@ -17,11 +17,11 @@ wasm:
 
 preview: wasm
 	@echo "Preview: http://localhost:8088"
-	$(PY) -m http.server 8088 --directory preview
+	$(PY) -m http.server 8088 --bind 127.0.0.1 --directory preview
 
 serve:
 	@echo "Preview: http://localhost:8088"
-	$(PY) -m http.server 8088 --directory preview
+	$(PY) -m http.server 8088 --bind 127.0.0.1 --directory preview
 
 test:
 	$(MAKE) -C tests/host run
@@ -37,7 +37,10 @@ test-ui:
 test-fw:
 	scripts/test_qemu.sh
 
-test-all: test test-ui test-fw
+test-ota:
+	scripts/test_ota_rollback.sh
+
+test-all: test test-ui test-fw test-ota
 
 check:
 	scripts/check_ui_portability.sh

@@ -3,23 +3,54 @@
 #include <Arduino.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 
 #include "backlight.h"
+#include "core/docker.h"
 #include "core/miio.h"
 #include "core/platform.h"
+#include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "log_ring.h"
 
 namespace tablo {
 namespace {
-NvsSettings* g_settings = nullptr;
-NetWorker* g_net = nullptr;
+template <typename T>
+class AtomicPtr {
+ public:
+  AtomicPtr() = default;
+  AtomicPtr& operator=(T* value) {
+    value_.store(value, std::memory_order_release);
+    return *this;
+  }
+  T* operator->() const { return value_.load(std::memory_order_acquire); }
+  operator T*() const { return value_.load(std::memory_order_acquire); }
+
+ private:
+  std::atomic<T*> value_{nullptr};
+};
+
+AtomicPtr<NvsSettings> g_settings;
+AtomicPtr<NetWorker> g_net;
 std::atomic<uint32_t> g_actions{0};
+
+void publish_purifier_interval(uint16_t interval_s) {
+  if (g_state.snapshot().purifier_interval_s == interval_s) return;
+  g_state.update_purifier_interval(interval_s);
+}
+
+void set_config_status(char* status, size_t cap, bool enabled,
+                       bool configured) {
+  std::snprintf(status, cap, "%s",
+                !enabled ? "Выключено"
+                         : (!configured ? "Не настроено" : "Ожидание опроса"));
+}
 
 class Esp32Platform final : public IPlatform {
  public:
   void setBrightness(uint8_t percent) override {
-    if (percent > 100) percent = 100;
+    percent = clamp_brightness_percent(percent);
     g_state.update_brightness(percent);
     apply_current_backlight();
     if (g_settings) g_settings->set_brightness(percent);
@@ -66,6 +97,19 @@ class Esp32Platform final : public IPlatform {
          static_cast<unsigned>(schedule.day_min));
   }
 
+  void setScheduleBrightness(uint8_t evening, uint8_t night) override {
+    if (g_settings == nullptr) return;
+    g_settings->set_schedule_brightness(evening, night);
+    const Settings settings = g_settings->get();
+    g_state.update_schedule_brightness(settings.evening_brightness,
+                                       settings.night_brightness);
+    apply_current_backlight();
+    LOGI("ui: brightness day=%u evening=%u night=%u",
+         static_cast<unsigned>(settings.brightness),
+         static_cast<unsigned>(settings.evening_brightness),
+         static_cast<unsigned>(settings.night_brightness));
+  }
+
   void setTimezone(const char* timezone) override {
     if (timezone == nullptr || timezone[0] == '\0') return;
     if (g_settings) g_settings->set_timezone(timezone);
@@ -108,9 +152,6 @@ class Esp32Platform final : public IPlatform {
                          const char* token) override {
     if (g_settings == nullptr) return;
     g_settings->set_external(enabled, ip, token);
-    if (!g_settings->save_checked(g_settings->get())) {
-      LOGW("ui: external settings not persisted");
-    }
     const Settings settings = g_settings->get();
 
     ExternalInfo info = g_state.snapshot().external;
@@ -157,6 +198,207 @@ class Esp32Platform final : public IPlatform {
     if (g_net != nullptr) g_net->request_external_refresh();
   }
 
+  void setPurifierInterval(uint16_t interval_s) override {
+    if (g_settings == nullptr) return;
+    g_settings->set_purifier_interval(interval_s);
+    const Settings settings = g_settings->get();
+    publish_purifier_interval(settings.purifier_interval_s);
+    LOGI("ui: purifier interval=%u s",
+         static_cast<unsigned>(settings.purifier_interval_s));
+  }
+
+  void setRotation(bool enabled, uint16_t interval_s) override {
+    if (g_settings != nullptr) {
+      g_settings->set_rotation(enabled, interval_s);
+    }
+    const Settings settings =
+        g_settings != nullptr ? g_settings->get() : Settings{};
+    const bool applied_enabled =
+        g_settings != nullptr ? settings.rotation_enabled : enabled;
+    const uint16_t applied_interval =
+        g_settings != nullptr ? settings.rotation_interval_s : interval_s;
+    g_state.update_rotation(applied_enabled, applied_interval);
+    LOGI("ui: rotation=%s interval=%u s", applied_enabled ? "on" : "off",
+         static_cast<unsigned>(applied_interval));
+  }
+
+  void setDockerConfig(bool enabled, const char* url, const char* token,
+                       uint16_t interval_s) override {
+    if (g_settings == nullptr) return;
+    const Settings before = g_settings->get();
+    g_settings->set_docker(enabled, url, token, interval_s);
+    const Settings settings = g_settings->get();
+
+    const bool reset = before.docker_enabled != settings.docker_enabled ||
+                       std::strcmp(before.docker_url, settings.docker_url) != 0 ||
+                       std::strcmp(before.docker_token, settings.docker_token) !=
+                           0;
+    DockerInfo info = reset ? DockerInfo{} : g_state.snapshot().docker;
+    info.enabled = settings.docker_enabled;
+    info.configured = settings_valid_url(settings.docker_url);
+    info.interval_s = settings.docker_interval_s;
+    std::snprintf(info.url, sizeof(info.url), "%s", settings.docker_url);
+    info.token_set = settings.docker_token[0] != '\0';
+    const uint8_t selected_count = settings.docker_selected_count < 5
+                                       ? settings.docker_selected_count
+                                       : 5;
+    info.selected_count = selected_count;
+    for (uint8_t i = 0; i < selected_count; ++i) {
+      std::snprintf(info.selected[i], sizeof(info.selected[i]), "%s",
+                    settings.docker_selected[i]);
+    }
+    if (reset || !info.valid) {
+      set_config_status(info.status, sizeof(info.status), info.enabled,
+                        info.configured);
+    }
+    g_state.update_docker(info);
+    if (g_net != nullptr) g_net->request_docker_refresh();
+    LOGI("ui: docker enabled=%s token=%s interval=%u",
+         info.enabled ? "on" : "off",
+         info.token_set ? "set" : "missing",
+         static_cast<unsigned>(info.interval_s));
+  }
+
+  void setDockerSelection(const char* const* names, uint8_t count) override {
+    if (g_settings == nullptr) return;
+    g_settings->set_docker_selection(names, count);
+    const Settings settings = g_settings->get();
+    const uint8_t selected_count = settings.docker_selected_count < 5
+                                       ? settings.docker_selected_count
+                                       : 5;
+    const char* selected[5] = {};
+    for (uint8_t i = 0; i < selected_count; ++i) {
+      selected[i] = settings.docker_selected[i];
+    }
+    DockerInfo info = g_state.snapshot().docker;
+    docker_apply_selection(info, selected, selected_count);
+    info.selected_count = selected_count;
+    g_state.update_docker(info);
+    if (g_net != nullptr) g_net->request_docker_refresh();
+    LOGI("ui: docker selected=%u", static_cast<unsigned>(info.selected_count));
+  }
+
+  void setTransmissionConfig(bool enabled, const char* url, const char* user,
+                             const char* password,
+                             uint16_t interval_s) override {
+    if (g_settings == nullptr) return;
+    const Settings before = g_settings->get();
+    g_settings->set_transmission(enabled, url, user, password, interval_s);
+    const Settings settings = g_settings->get();
+
+    const bool reset =
+        before.transmission_enabled != settings.transmission_enabled ||
+        std::strcmp(before.transmission_url, settings.transmission_url) != 0 ||
+        std::strcmp(before.transmission_user, settings.transmission_user) != 0 ||
+        std::strcmp(before.transmission_password,
+                    settings.transmission_password) != 0;
+    TransmissionInfo info =
+        reset ? TransmissionInfo{} : g_state.snapshot().transmission;
+    info.enabled = settings.transmission_enabled;
+    info.configured = settings_valid_url(settings.transmission_url);
+    info.interval_s = settings.transmission_interval_s;
+    std::snprintf(info.url, sizeof(info.url), "%s", settings.transmission_url);
+    std::snprintf(info.user, sizeof(info.user), "%s",
+                  settings.transmission_user);
+    info.password_set = settings.transmission_password[0] != '\0';
+    if (reset || !info.valid) {
+      set_config_status(info.status, sizeof(info.status), info.enabled,
+                        info.configured);
+    }
+    g_state.update_transmission(info);
+    if (g_net != nullptr) g_net->request_transmission_refresh();
+    LOGI("ui: transmission enabled=%s user=%s pass=%s interval=%u",
+         info.enabled ? "on" : "off",
+         info.user[0] != '\0' ? "set" : "none",
+         info.password_set ? "set" : "missing",
+         static_cast<unsigned>(info.interval_s));
+  }
+
+  void setOpenCodeConfig(bool enabled, const char* url, const char* token,
+                           uint16_t interval_s) override {
+    if (g_settings == nullptr) return;
+    const Settings before = g_settings->get();
+    g_settings->set_opencode(enabled, url, token, interval_s);
+    const Settings settings = g_settings->get();
+
+    const bool reset =
+        before.opencode_enabled != settings.opencode_enabled ||
+        std::strcmp(before.opencode_url, settings.opencode_url) != 0 ||
+        std::strcmp(before.opencode_token, settings.opencode_token) != 0;
+    OpenCodeInfo info = reset ? OpenCodeInfo{} : g_state.snapshot().opencode;
+    info.enabled = settings.opencode_enabled;
+    info.configured = settings_valid_url(settings.opencode_url);
+    info.interval_s = settings.opencode_interval_s;
+    std::snprintf(info.url, sizeof(info.url), "%s", settings.opencode_url);
+    info.token_set = settings.opencode_token[0] != '\0';
+    if (reset || !info.valid) {
+      set_config_status(info.status, sizeof(info.status), info.enabled,
+                        info.configured);
+    }
+    g_state.update_opencode(info);
+    if (g_net != nullptr) g_net->request_opencode_refresh();
+    LOGI("ui: opencode enabled=%s token=%s interval=%u",
+         info.enabled ? "on" : "off",
+         info.token_set ? "set" : "missing",
+         static_cast<unsigned>(info.interval_s));
+  }
+
+  void clearSecret(SecretTarget target) override {
+    if (g_settings == nullptr) return;
+    switch (target) {
+      case SecretTarget::Purifier:
+        g_settings->clear_external_token();
+        break;
+      case SecretTarget::Docker:
+        g_settings->clear_docker_token();
+        break;
+      case SecretTarget::Transmission:
+        g_settings->clear_transmission_password();
+        break;
+      case SecretTarget::OpenCode:
+        g_settings->clear_opencode_token();
+        break;
+    }
+    if (!g_settings->save_current()) {
+      LOGW("ui: secret removal not persisted yet");
+    }
+    const Settings settings = g_settings->get();
+    if (target == SecretTarget::Purifier) {
+      ExternalInfo info = g_state.snapshot().external;
+      info.enabled = false;
+      info.token_set = false;
+      info.configured = false;
+      std::snprintf(info.status, sizeof(info.status), "Выключено");
+      g_state.update_external(info);
+    } else if (target == SecretTarget::Docker) {
+      DockerInfo info = g_state.snapshot().docker;
+      info.token_set = false;
+      g_state.update_docker(info);
+    } else if (target == SecretTarget::Transmission) {
+      TransmissionInfo info = g_state.snapshot().transmission;
+      info.password_set = false;
+      g_state.update_transmission(info);
+    } else {
+      OpenCodeInfo info = g_state.snapshot().opencode;
+      info.token_set = false;
+      g_state.update_opencode(info);
+    }
+    (void)settings;
+    LOGI("ui: secret cleared");
+  }
+
+  void requestDockerRefresh() override {
+    if (g_net != nullptr) g_net->request_docker_refresh();
+  }
+
+  void requestTransmissionRefresh() override {
+    if (g_net != nullptr) g_net->request_transmission_refresh();
+  }
+
+  void requestOpenCodeRefresh() override {
+    if (g_net != nullptr) g_net->request_opencode_refresh();
+  }
+
   void connectWifi(const char* ssid, const char* password) override {
     if (!g_settings || ssid == nullptr || ssid[0] == '\0') return;
     Settings settings = g_settings->get();
@@ -186,6 +428,10 @@ class Esp32Platform final : public IPlatform {
 
   void reboot() override {
     LOGI("ui: reboot requested");
+    if (g_settings != nullptr && !g_settings->save_current()) {
+      LOGE("ui: reboot cancelled, settings save failed");
+      return;
+    }
     delay(150);
     ESP.restart();
   }

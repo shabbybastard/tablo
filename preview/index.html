@@ -131,7 +131,8 @@
     window.tabloSetBrightness = function (percent) {
       var p = Math.max(0, Math.min(100, Number(percent) || 0));
       var canvas = document.getElementById('screen');
-      var factor = 0.18 + 0.82 * (p / 100);
+      // Match the panel: 0% is fully off, 1..100 maps to 14..100%.
+      var factor = p <= 0 ? 0 : 0.14 + 0.86 * ((p - 1) / 99);
       canvas.style.filter = 'brightness(' + factor.toFixed(3) + ')';
     };
 

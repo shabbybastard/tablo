@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "core/app_state.h"
+#include "core/platform.h"
 
 namespace tablo {
 
@@ -35,8 +36,22 @@ class MockProvider {
   void setBrightness(uint8_t percent);
   void setNightMode(bool on);
   void setSchedule(const NightSchedule& schedule);
+  void setScheduleBrightness(uint8_t evening, uint8_t night);
   void setExternalConfig(bool enabled, const char* ip, const char* token);
   void requestExternalRefresh();
+  void setPurifierInterval(uint16_t interval_s);
+  void setRotation(bool enabled, uint16_t interval_s);
+  void setDockerConfig(bool enabled, const char* url, const char* token,
+                       uint16_t interval_s);
+  void setDockerSelection(const char* const* names, uint8_t count);
+  void setTransmissionConfig(bool enabled, const char* url, const char* user,
+                             const char* password, uint16_t interval_s);
+  void setOpenCodeConfig(bool enabled, const char* url, const char* token,
+                           uint16_t interval_s);
+  void clearSecret(SecretTarget target);
+  void requestDockerRefresh();
+  void requestTransmissionRefresh();
+  void requestOpenCodeRefresh();
 
   const AppState& state() const { return state_; }
   bool loaded() const { return loaded_; }

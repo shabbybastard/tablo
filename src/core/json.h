@@ -34,13 +34,25 @@ class JsonDoc {
   bool get_int_exact(const char* path, long& out) const;
 
   bool get_uint(const char* path, uint32_t& out) const;
+  bool get_uint64(const char* path, uint64_t& out) const;
   bool get_bool(const char* path, bool& out) const;
 
   int array_size(const char* path) const;
 
   bool get_string_at(const char* array_path, int index, const char* field, char* out,
                      size_t cap) const;
+  bool get_string_element(const char* array_path, int index, char* out,
+                          size_t cap) const;
+
+  /**
+   * String element `element_index` of the array field `field` inside element
+   * `index` of `array_path` (for example Docker `Names[0]`).
+   */
+  bool get_string_element_at(const char* array_path, int index, const char* field,
+                             int element_index, char* out, size_t cap) const;
   bool get_int_at(const char* array_path, int index, const char* field, long& out) const;
+  bool get_uint64_at(const char* array_path, int index, const char* field,
+                     uint64_t& out) const;
   bool get_bool_at(const char* array_path, int index, const char* field, bool& out) const;
 
  private:

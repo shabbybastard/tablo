@@ -19,11 +19,12 @@ struct Dashboard {
   lv_obj_t* note_label = nullptr;
 
   lv_obj_t* purifier_dot = nullptr;
+  lv_obj_t* purifier_temp = nullptr;
+  lv_obj_t* purifier_humidity = nullptr;
+  lv_obj_t* purifier_mode = nullptr;
+  lv_obj_t* purifier_pm_dot = nullptr;
   lv_obj_t* purifier_pm = nullptr;
   lv_obj_t* purifier_unit = nullptr;
-  lv_obj_t* purifier_detail = nullptr;
-  lv_obj_t* purifier_filter = nullptr;
-  lv_obj_t* purifier_mode = nullptr;
   lv_obj_t* purifier_status = nullptr;
   int last_purifier_band = -1;
   bool last_purifier_online = false;
@@ -34,10 +35,13 @@ struct Dashboard {
   lv_obj_t* weather_icon = nullptr;
   lv_obj_t* weather_condition = nullptr;
   lv_obj_t* weather_feels = nullptr;
+  lv_obj_t* weather_humidity = nullptr;
+  lv_obj_t* weather_wind = nullptr;
   lv_obj_t* aqi_dot = nullptr;
   lv_obj_t* aqi_label = nullptr;
-  lv_obj_t* pm_label = nullptr;
-  lv_obj_t* aqi_quality = nullptr;
+  lv_obj_t* aqi_pill = nullptr;
+  lv_obj_t* aqi_pill_label = nullptr;
+  lv_obj_t* weather_updated = nullptr;
   bool last_weather_valid = false;
   int last_aqi = -1;
 

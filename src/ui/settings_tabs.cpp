@@ -11,6 +11,14 @@ namespace ui {
 namespace {
 
 void tab_cb(lv_event_t* event) {
+  // A tab switch is a full-screen LVGL redraw. Ignore accidental double taps
+  // so they cannot queue two redraws back to back.
+  static uint32_t last_tab_ms = 0;
+  const uint32_t now = lv_tick_get();
+  if (last_tab_ms != 0 && lv_tick_elaps(last_tab_ms) < 220U) {
+    return;
+  }
+  last_tab_ms = now;
   const int tab = static_cast<int>(
       reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
   ui_show_settings_tab(tab);

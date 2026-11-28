@@ -5,6 +5,9 @@
 #include <lvgl.h>
 
 #include "board_pins.h"
+#include "backlight.h"
+#include "core/platform.h"
+#include "core/state_store.h"
 #include "qemu.h"
 
 namespace tablo {
@@ -22,6 +25,7 @@ uint8_t s_addr = 0;
 uint16_t s_x = 0;
 uint16_t s_y = 0;
 bool s_pressed = false;
+bool s_was_pressed = false;
 lv_indev_t* s_indev = nullptr;
 
 bool gt911_write_reg16(uint8_t addr, uint16_t reg, const uint8_t* data,
@@ -94,8 +98,10 @@ void touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
 
   if (s_ready) {
     uint8_t status = 0;
-    if (gt911_read_reg16(s_addr, kRegStatus, &status, 1) &&
-        (status & kStatusBufferReady) != 0) {
+    if (!gt911_read_reg16(s_addr, kRegStatus, &status, 1)) {
+      // A failed I2C read must not leave the UI stuck in PRESSED state.
+      s_pressed = false;
+    } else if ((status & kStatusBufferReady) != 0) {
       uint8_t point[4] = {0};
       if (gt911_read_reg16(s_addr, kRegPoint1, point, sizeof(point))) {
         const uint16_t x =
@@ -109,6 +115,8 @@ void touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
           s_x = clamp_coord(x, board::LCD_WIDTH - 1);
           s_y = clamp_coord(y, board::LCD_HEIGHT - 1);
         }
+      } else {
+        s_pressed = false;
       }
 
       // Acknowledge the buffer so the controller reports the next frame.
@@ -116,6 +124,19 @@ void touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
       gt911_write_reg16(s_addr, kRegStatus, &clear, 1);
     }
   }
+
+  if (s_pressed && !s_was_pressed && backlight_is_off()) {
+    // A completely dark screen must be recoverable without the web UI.
+    const AppState state = g_state.snapshot();
+    const uint8_t day = state.brightness < 10 ? 10 : state.brightness;
+    const uint8_t evening =
+        state.evening_brightness < 10 ? 10 : state.evening_brightness;
+    const uint8_t night =
+        state.night_brightness < 10 ? 10 : state.night_brightness;
+    platform().setBrightness(day);
+    platform().setScheduleBrightness(evening, night);
+  }
+  s_was_pressed = s_pressed;
 
   data->point.x = s_x;
   data->point.y = s_y;
@@ -182,7 +203,11 @@ lv_indev_t* touch_lvgl_create() {
 
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(s_indev, touch_read_cb);
-  // Keep LVGL's default 30 ms read timer (LV_DEF_REFR_PERIOD).
+  // Sample touch faster than the 24 ms LVGL default: dragging sliders and
+  // swiping otherwise steps at ~42 Hz and feels jerky.
+  if (lv_timer_t* read_timer = lv_indev_get_read_timer(s_indev)) {
+    lv_timer_set_period(read_timer, 10);
+  }
 
   Serial.printf("[touch] LVGL pointer indev created (%s)\n",
                 s_ready ? "GT911" : "fallback, always released");

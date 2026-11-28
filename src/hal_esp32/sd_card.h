@@ -52,6 +52,7 @@ class SdCard {
  private:
   bool try_mount();
   bool card_responds();
+  bool ensure_spi();
   bool healthy();
   void unmount();
 

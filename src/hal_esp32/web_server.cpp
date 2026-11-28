@@ -2,18 +2,85 @@
 
 #include <Arduino.h>
 #include <Update.h>
+#include <WiFi.h>
+#include <esp_random.h>
+
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "backlight.h"
 #include "boot_guard.h"
 #include "core/miio.h"
+#include "core/settings_json.h"
+#include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "log_ring.h"
 #include "qemu.h"
 #include "render.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
+
+constexpr size_t kMaxUploadBytes = 0x5F0000;
+constexpr size_t kMaxConfigBodyBytes = 16384;
+constexpr uint32_t kUploadTimeoutMs = 120000;
+constexpr size_t kMinUploadBytesPerSecond = 1024;
+
+bool has_control_chars(const String& value) {
+  for (size_t i = 0; i < value.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value[i]);
+    if (c < 0x20 || c == 0x7F) return true;
+  }
+  return false;
+}
+
+String log_safe(const String& value) {
+  String out = value;
+  for (size_t i = 0; i < out.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(out[i]);
+    if (c < 0x20 || c == 0x7F) out[i] = ' ';
+  }
+  return out;
+}
+
+bool valid_coordinate(const String& value, double minimum, double maximum) {
+  if (value.length() == 0) return true;
+  char* end = nullptr;
+  const double parsed = std::strtod(value.c_str(), &end);
+  return end != value.c_str() && *end == '\0' && std::isfinite(parsed) &&
+         parsed >= minimum && parsed <= maximum;
+}
+
+bool same_origin(const String& origin, const String& host) {
+  String request_host = host;
+  const int port = request_host.lastIndexOf(':');
+  if (port > 0 && request_host.indexOf(':') == port) {
+    request_host = request_host.substring(0, port);
+  }
+  const String device_ip = WiFi.localIP().toString();
+  const String ap_ip = WiFi.softAPIP().toString();
+  const bool host_allowed =
+      (device_ip.length() != 0 && device_ip != "0.0.0.0" &&
+       request_host.equalsIgnoreCase(device_ip)) ||
+      (ap_ip.length() != 0 && ap_ip != "0.0.0.0" &&
+       request_host.equalsIgnoreCase(ap_ip)) ||
+      request_host.equalsIgnoreCase("tablo.local");
+  if (!host_allowed) return false;
+  if (origin.length() == 0) return true;  // non-browser clients use the token
+  if (origin == "null") return false;
+  const int scheme = origin.indexOf("://");
+  if (scheme <= 0) return false;
+  String origin_host = origin.substring(scheme + 3);
+  const int slash = origin_host.indexOf('/');
+  if (slash >= 0) origin_host = origin_host.substring(0, slash);
+  const int origin_port = origin_host.lastIndexOf(':');
+  if (origin_port > 0 && origin_host.indexOf(':') == origin_port) {
+    origin_host = origin_host.substring(0, origin_port);
+  }
+  return origin_host.equalsIgnoreCase(request_host);
+}
 
 String esc(const String& in) {
   String out;
@@ -38,37 +105,110 @@ void copy_arg(const String& value, char* dst, size_t cap, bool keep_empty = fals
   dst[cap - 1] = '\0';
 }
 
+bool arg_fits(const String& value, size_t cap) {
+  return cap > 0 && value.length() <= cap - 1;
+}
+
+uint16_t parse_interval_arg(const String& value, uint16_t fallback) {
+  const long parsed = value.toInt();
+  if (parsed <= 0 || parsed > 65535) return fallback;
+  return static_cast<uint16_t>(parsed);
+}
+
+bool parse_percent_arg(const String& value, uint8_t& out) {
+  if (value.length() == 0) return false;
+  char* end = nullptr;
+  const long parsed = std::strtol(value.c_str(), &end, 10);
+  if (end == value.c_str() || *end != '\0' || parsed < 0 || parsed > 100) {
+    return false;
+  }
+  out = static_cast<uint8_t>(parsed);
+  return true;
+}
+
 void field(String& html, const char* label, const char* name, const char* value,
-           const char* type = "text", const char* hint = nullptr) {
-  html += "<label>" + String(label) + "</label><input type=" + type + " name=" + name +
-          " value=\"" + esc(value ? value : "") + "\"";
+           const char* type = "text", const char* hint = nullptr,
+           const char* attrs = nullptr) {
+  html += "<label class=field><span>" + String(label) + "</span><input type=" +
+          type + " name=" + name + " value=\"" + esc(value ? value : "") + "\"";
   if (hint) html += String(" placeholder=\"") + hint + "\"";
-  html += ">";
+  if (attrs) html += String(" ") + attrs;
+  html += "></label>";
 }
 
 String page_head(const char* title) {
   String s;
-  s.reserve(6000);
+  s.reserve(9000);
   s += "<!doctype html><html lang=ru><head><meta charset=utf-8>"
        "<meta name=viewport content='width=device-width,initial-scale=1'>"
        "<title>";
   s += title;
   s += "</title><style>"
-       "body{margin:0;background:#0b0f14;color:#e7edf5;font:15px/1.5 system-ui,sans-serif}"
-       "main{max-width:760px;margin:0 auto;padding:28px 18px 60px}"
-       "h1{font-size:24px;margin:0 0 6px}h2{font-size:16px;margin:28px 0 10px;color:#8fd6ff}"
-       "p{color:#91a0b0}.muted{color:#647486;font-size:13px}"
-       "section{background:#111820;border:1px solid #24313d;border-radius:14px;padding:18px;margin:14px 0}"
-       "label{display:block;margin:12px 0 5px;color:#b8c5d3;font-size:13px}"
-       "input{width:100%;box-sizing:border-box;padding:10px;border-radius:9px;border:1px solid #2d3b49;"
-       "background:#0b1118;color:#e7edf5;font-size:15px}"
-       "input[type=checkbox]{width:auto;margin-right:8px}"
-       ".row{display:grid;grid-template-columns:1fr 1fr;gap:12px}"
-       "button{margin-top:20px;padding:12px 20px;border:0;border-radius:9px;background:#4fc3f7;"
-       "color:#021018;font-weight:700;font-size:15px;cursor:pointer}"
-       ".btn{display:inline-block;margin:8px 8px 0 0;padding:10px 14px;border-radius:9px;"
-       "background:#1b2835;color:#d9e6f2;text-decoration:none;border:1px solid #2d3b49}"
-       ".ok{color:#7ee0a1}.err{color:#ff8a80}code{color:#8fd6ff}"
+       "*{box-sizing:border-box}"
+       "body{margin:0;min-height:100vh;background:"
+       "radial-gradient(900px 500px at 12% -10%,#143247 0,transparent 62%),"
+       "radial-gradient(700px 420px at 100% 0,#173126 0,transparent 58%),"
+       "#0a0e13;color:#e7edf5;font:15px/1.55 system-ui,-apple-system,"
+       "BlinkMacSystemFont,'Segoe UI',sans-serif}"
+       "main{max-width:840px;margin:0 auto;padding:28px 16px 54px}"
+       ".hero{display:flex;align-items:flex-end;justify-content:space-between;"
+       "gap:16px;margin:0 4px 18px}"
+       "h1{font-size:29px;letter-spacing:-.03em;margin:0}"
+       ".sub{color:#8fa3b8;margin:5px 0 0;font-size:14px}"
+       ".badge{border:1px solid #2b4658;background:#0f1b24;color:#8fd6ff;"
+       "padding:6px 10px;border-radius:999px;font-size:12px;font-weight:700;"
+       "white-space:nowrap}"
+       ".warning{margin:0 0 14px;padding:13px 15px;border:1px solid #6d4b1f;"
+       "background:#241b0d;color:#ffd18a;border-radius:12px;font-size:14px}"
+       "section{background:linear-gradient(180deg,#121b24,#0f161d);"
+       "border:1px solid #24313d;border-radius:16px;padding:18px;margin:0}"
+       ".btn{display:inline-block;margin:8px 8px 0 0;padding:10px 14px;"
+       "border-radius:10px;background:#1b2835;color:#d9e6f2;text-decoration:none;"
+       "border:1px solid #2d3b49}"
+       "form{display:flex;flex-direction:column;gap:12px}"
+       "details.card{background:linear-gradient(180deg,#121b24,#0f161d);"
+       "border:1px solid #24313d;border-radius:16px;overflow:hidden;"
+       "box-shadow:0 14px 44px #0004}"
+       "summary{list-style:none;cursor:pointer;display:flex;align-items:center;"
+       "gap:12px;padding:15px 18px;font-weight:650;color:#dbe8f5;"
+       "user-select:none}"
+       "summary::-webkit-details-marker{display:none}"
+       "summary::after{content:'\\2304';font-size:20px;line-height:1;"
+       "color:#6fbde8;transition:transform .16s ease;margin-left:2px}"
+       "details[open]>summary::after{transform:rotate(180deg)}"
+       "summary small{font-weight:400;color:#7e91a5;font-size:13px;"
+       "margin-left:auto;white-space:nowrap}"
+       ".body{padding:4px 18px 18px;border-top:1px solid #1f2b36}"
+       ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));"
+       "gap:10px 12px}"
+       ".field{display:flex;flex-direction:column;gap:5px;margin-top:12px;"
+       "color:#aebdcc;font-size:13px}"
+       ".field input,.field select{width:100%;padding:11px 12px;"
+       "border-radius:10px;border:1px solid #2b3a48;background:#0a1118;"
+       "color:#e7edf5;font-size:15px;outline:none}"
+       ".field input:focus,.field select:focus{border-color:#4fc3f7;"
+       "box-shadow:0 0 0 3px #4fc3f733}"
+       "input[type=file]{width:100%;padding:14px;border:1px dashed #3a5064;"
+       "border-radius:12px;background:#0a1118;color:#b8c5d3;margin-bottom:12px}"
+       ".check{display:flex;align-items:center;gap:9px;margin-top:14px;"
+       "color:#c7d5e3;font-size:14px}"
+       ".check input{width:17px;height:17px;accent-color:#4fc3f7}"
+       "p{color:#91a0b0;margin:10px 0 0}.muted{color:#647486;font-size:13px}"
+       "code{color:#8fd6ff}"
+       ".actions{position:sticky;bottom:0;padding:14px 0 6px;display:flex;"
+       "justify-content:flex-end;background:linear-gradient(180deg,#0a0e1300,"
+       "#0a0e13 38%)}"
+       "button{padding:12px 20px;border:0;border-radius:10px;"
+       "background:linear-gradient(135deg,#4fc3f7,#43e0b0);color:#021018;"
+       "font-weight:800;font-size:15px;cursor:pointer;"
+       "box-shadow:0 10px 24px #4fc3f733}"
+       "button:hover{filter:brightness(1.06)}"
+       ".ok{color:#7ee0a1}.err{color:#ff8a80}"
+       "@media(max-width:560px){main{padding:18px 12px 36px}"
+       ".hero{align-items:flex-start;flex-direction:column}"
+       ".grid{grid-template-columns:1fr}summary{padding:14px}"
+       ".body{padding:4px 14px 16px}.actions{justify-content:stretch}"
+       ".actions button{width:100%}}"
        "</style></head><body><main>";
   return s;
 }
@@ -81,7 +221,8 @@ String page_foot(const char* extra = "") {
 }
 }  // namespace
 
-WebServerService::WebServerService(NvsSettings& settings) : settings_(settings) {}
+WebServerService::WebServerService(NvsSettings& settings, int port)
+    : settings_(settings), server_(port) {}
 
 void WebServerService::begin(bool rescue_mode) {
   rescue_mode_ = rescue_mode;
@@ -91,6 +232,15 @@ void WebServerService::begin(bool rescue_mode) {
     LOGW("web: not started in QEMU (Wi-Fi/LWIP are not modeled)");
     return;
   }
+  uint8_t random[16] = {};
+  esp_fill_random(random, sizeof(random));
+  for (size_t i = 0; i < sizeof(random); ++i) {
+    std::snprintf(csrf_token_ + i * 2, 3, "%02x", random[i]);
+  }
+  static const char* kCsrfHeaders[] = {"Origin", "Sec-Fetch-Site"};
+  server_.collectHeaders(kCsrfHeaders, 2);
+  server_.setRequestBodyLimit(kMaxConfigBodyBytes);
+  server_.setRequestBodyLimit("/update", kMaxUploadBytes + 16384);
   setup_routes(rescue_mode);
   server_.begin();
   started_ = true;
@@ -115,11 +265,78 @@ void WebServerService::setup_routes(bool rescue_mode) {
 
 bool WebServerService::authorized() {
   const Settings s = settings_.get();
-  return server_.authenticate(s.admin_user, s.admin_password);
+  const IPAddress remote = server_.client().remoteIP();
+  AuthThrottle* slot = nullptr;
+  for (size_t i = 0; i < kAuthSlots; ++i) {
+    if (auth_[i].ip == remote) {
+      slot = &auth_[i];
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    for (size_t i = 0; i < kAuthSlots; ++i) {
+      if (auth_[i].ip == IPAddress(0, 0, 0, 0)) {
+        slot = &auth_[i];
+        break;
+      }
+    }
+    if (slot == nullptr) {
+      slot = &auth_[auth_next_++ % kAuthSlots];
+    }
+    slot->ip = remote;
+    slot->failures = 0;
+    slot->block_until_ms = 0;
+  }
+  if (slot->block_until_ms != 0 &&
+      static_cast<int32_t>(millis() - slot->block_until_ms) < 0) {
+    return false;
+  }
+  const bool ok = server_.authenticate(s.admin_user, s.admin_password);
+  if (ok) {
+    slot->failures = 0;
+    slot->block_until_ms = 0;
+    return true;
+  }
+  if (slot->failures < 5) ++slot->failures;
+  if (slot->failures >= 5) {
+    slot->block_until_ms = millis() + 30000U;
+    slot->failures = 0;
+    LOGW("web: too many failed auth attempts, blocked for 30 s");
+  }
+  return false;
 }
 
 void WebServerService::send_auth_required() {
   server_.requestAuthentication();
+}
+
+bool WebServerService::validate_csrf() {
+  if (csrf_token_[0] == '\0') return false;
+  const String token = server_.arg("csrf");
+  return token.length() == std::strlen(csrf_token_) &&
+         std::strcmp(token.c_str(), csrf_token_) == 0;
+}
+
+bool WebServerService::same_origin_request() {
+  const String fetch_site = server_.header("Sec-Fetch-Site");
+  if (fetch_site.length() != 0 && fetch_site != "same-origin" &&
+      fetch_site != "none") {
+    return false;
+  }
+  return same_origin(server_.header("Origin"), server_.hostHeader());
+}
+
+void WebServerService::fail_upload(const char* reason) {
+  LOGW("update: %s", reason != nullptr ? reason : "upload failed");
+  if (upload_paused_) {
+    Update.abort();
+    render_resume();
+    apply_current_backlight();
+    upload_paused_ = false;
+  }
+  upload_allowed_ = false;
+  upload_ok_ = false;
+  server_.client().stop();
 }
 
 void WebServerService::loop() {
@@ -135,21 +352,62 @@ void WebServerService::handle_root() {
 
 String WebServerService::config_page(const String& message) const {
   const Settings s = settings_.get();
+  const AppState state = g_state.snapshot();
+  char evening[8];
+  char night[8];
+  char day[8];
+  format_hhmm(s.schedule.evening_min, evening, sizeof(evening));
+  format_hhmm(s.schedule.night_min, night, sizeof(night));
+  format_hhmm(s.schedule.day_min, day, sizeof(day));
+  char selected[192] = {};
+  format_docker_selection(s, selected, sizeof(selected));
+  char safe_docker_url[160] = {};
+  char safe_transmission_url[160] = {};
+  char safe_opencode_url[160] = {};
+  redact_url_for_display(s.docker_url, safe_docker_url,
+                         sizeof(safe_docker_url));
+  redact_url_for_display(s.transmission_url, safe_transmission_url,
+                         sizeof(safe_transmission_url));
+  redact_url_for_display(s.opencode_url, safe_opencode_url,
+                         sizeof(safe_opencode_url));
+
   String h = page_head("tablo config");
-  h += "<h1>tablo</h1><p>Настройки хранятся в NVS и переживают OTA. "
-       "Изменения применяются после перезагрузки.</p>";
+  h += "<div class=hero><div><h1>tablo</h1><p class=sub>"
+       "Настройки дисплея и внешних сервисов. Сохраняются в NVS и "
+       "применяются после перезагрузки. URL с логином/паролем в адресе "
+       "не поддерживаются.</p></div><span class=badge>";
+  h += esc(state.fw_version[0] ? state.fw_version : "dev");
+  h += "</span></div>";
+  if (s.brightness == 0) {
+    h += "<div class=warning><b>Подсветка выключена.</b> "
+         "Задайте 1–100% в разделе «Экран и яркость» и нажмите "
+         "«Сохранить и перезагрузить».</div>";
+  }
   if (message.length()) h += "<p class=ok>" + esc(message) + "</p>";
   h += "<form method=post action=/config>";
-  h += "<section><h2>Устройство</h2>";
-  h += "<div class=row>";
-  field(h, "Яркость, %", "bright", String(s.brightness).c_str(), "number");
-  field(h, "Часовой пояс (POSIX TZ)", "tz", s.timezone);
+  h += "<input type=hidden name=csrf value=\"";
+  h += csrf_token_;
+  h += "\">";
+
+  h += "<details class=card open><summary><span>Экран и яркость</span><small>";
+  h += String(s.brightness) + "% / " + String(s.evening_brightness) + "% / " +
+       String(s.night_brightness);
+  h += "%</small></summary><div class=body><div class=grid>";
+  field(h, "Яркость, % (0 — выключить, 1..100)", "bright",
+        String(s.brightness).c_str(), "number", nullptr, "min=0 max=100");
+  field(h, "Яркость вечера, %", "evening_brightness",
+        String(s.evening_brightness).c_str(), "number", nullptr,
+        "min=0 max=100");
+  field(h, "Яркость ночи, %", "night_brightness",
+        String(s.night_brightness).c_str(), "number", nullptr, "min=0 max=100");
+  field(h, "Ротация, секунд (10..300)", "rotation_interval_s",
+        String(s.rotation_interval_s).c_str(), "number");
   h += "</div>";
-  field(h, "Заметка на экране", "note", s.note);
-  h += "<label><input type=checkbox name=auto_ota ";
-  if (s.auto_ota) h += "checked";
-  h += "> Автоматически проверять OTA</label>";
-  h += "<label>Формат даты <select name=date_format>";
+  h += "<label class=check><input type=checkbox name=rotation_enabled ";
+  if (s.rotation_enabled) h += "checked";
+  h += "> Автопереключение главных экранов</label>";
+  h += "<label class=field><span>Формат даты</span>"
+       "<select name=date_format>";
   for (int i = 0; i < 3; ++i) {
     h += "<option value=";
     h += i;
@@ -158,50 +416,59 @@ String WebServerService::config_page(const String& message) const {
     h += esc(date_format_label(static_cast<DateFormat>(i)));
     h += "</option>";
   }
-  h += "</select></label></section>";
+  h += "</select></label><div class=grid>";
+  field(h, "Заметка на экране", "note", s.note);
+  h += "</div><p class=muted>0% выключает подсветку. Вернуть экран можно "
+       "здесь: задайте 1–100% и сохраните.</p></div></details>";
 
-  char evening[8];
-  char night[8];
-  char day[8];
-  format_hhmm(s.schedule.evening_min, evening, sizeof(evening));
-  format_hhmm(s.schedule.night_min, night, sizeof(night));
-  format_hhmm(s.schedule.day_min, day, sizeof(day));
-  h += "<section><h2>Расписание экрана</h2>";
-  h += "<label><input type=checkbox name=schedule_enabled ";
+  h += "<details class=card><summary><span>Расписание</span><small>";
+  h += String(day) + " / " + String(evening) + " / " + String(night);
+  h += "</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=schedule_enabled ";
   if (s.schedule.enabled) h += "checked";
-  h += "> Автоматически переключать вечер/ночь/день</label><div class=row>";
+  h += "> Автоматически переключать вечер/ночь/день</label><div class=grid>";
   field(h, "Вечер, HH:MM", "evening_start", evening);
   field(h, "Ночь, HH:MM", "night_start", night);
   field(h, "День, HH:MM", "day_start", day);
-  h += "</div><p class=muted>День должен быть раньше вечера, вечер — раньше ночи. "
-       "Вечер: 60% яркости, ночь: 25%.</p></section>";
+  h += "</div><p class=muted>Порядок: день &lt; вечер &lt; ночь. "
+       "Яркость режимов задаётся в разделе «Экран и яркость».</p>"
+       "</div></details>";
 
-  h += "<section><h2>Wi-Fi</h2><p class=muted>Оставьте пароль пустым, чтобы не менять.</p>";
+  h += "<details class=card><summary><span>Сеть и доступ</span>"
+       "<small>Wi-Fi, вход, часовой пояс</small></summary><div class=body>";
+  h += "<p class=muted>Пароль Wi-Fi оставьте пустым, чтобы не менять.</p>"
+       "<div class=grid>";
   field(h, "SSID", "wifi_ssid", s.wifi_ssid);
-  field(h, "Пароль", "wifi_pass", "", "password");
+  field(h, "Пароль Wi-Fi", "wifi_pass", "", "password");
   field(h, "HTTP Basic user", "admin_user", s.admin_user);
   field(h, "HTTP Basic password", "admin_pass", "", "password");
-  h += "</section>";
+  field(h, "Часовой пояс (POSIX TZ)", "tz", s.timezone);
+  h += "</div></div></details>";
 
-  h += "<section><h2>Погода / AQI (Open-Meteo)</h2>";
-  h += "<label><input type=checkbox name=weather_enabled ";
+  h += "<details class=card><summary><span>Погода и AQI</span>"
+       "<small>Open-Meteo</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=weather_enabled ";
   if (s.weather_enabled) h += "checked";
-  h += "> Загружать погоду и AQI</label><div class=row>";
+  h += "> Загружать погоду и AQI</label><div class=grid>";
   field(h, "Широта", "wx_lat", s.weather_lat);
   field(h, "Долгота", "wx_lon", s.weather_lon);
-  h += "</div></section>";
+  h += "</div></div></details>";
 
-  h += "<section><h2>Внешние устройства</h2>";
-  h += "<label><input type=checkbox name=purifier_enabled ";
+  h += "<details class=card><summary><span>Очиститель Xiaomi</span>"
+       "<small>miIO</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=purifier_enabled ";
   if (s.purifier_enabled) h += "checked";
-  h += "> Очиститель Xiaomi (miIO)</label><div class=row>";
-  field(h, "IP-адрес", "purifier_ip", s.purifier_ip, "text",
-        "192.0.2.50");
+  h += "> Опрашивать очиститель</label><div class=grid>";
+  field(h, "IP-адрес", "purifier_ip", s.purifier_ip, "text", "192.0.2.50");
   field(h, "Токен (32 hex)", "purifier_token", "", "password",
         s.purifier_token[0] ? "задан, пусто — не менять" : "32 hex-символа");
-  h += "</div><p class=muted>Опрос по локальной сети каждые 5 минут. "
-       "Пустое поле токена сохраняет текущий токен. Токен не показывается.</p>";
-  const ExternalInfo& external = g_state.snapshot().external;
+  h += "<label class=check><input type=checkbox name=clear_purifier_token> "
+       "Удалить токен очистителя</label>";
+  field(h, "Интервал, секунд (60..3600)", "purifier_interval_s",
+        String(s.purifier_interval_s).c_str(), "number");
+  h += "</div><p class=muted>Пустое поле токена сохраняет текущее значение."
+       "</p>";
+  const ExternalInfo& external = state.external;
   if (external.status[0] != '\0') {
     h += "<p class=muted>Статус: ";
     h += esc(external.status);
@@ -212,19 +479,78 @@ String WebServerService::config_page(const String& message) const {
     }
     h += "</p>";
   }
-  h += "</section>";
+  h += "</div></details>";
 
-  h += "<section><h2>ICMP</h2><div class=row>";
+  h += "<details class=card><summary><span>Docker</span>"
+       "<small>Engine API</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=docker_enabled ";
+  if (s.docker_enabled) h += "checked";
+  h += "> Показывать контейнеры и CPU/RAM</label><div class=grid>";
+  field(h, "URL (http://host:2375)", "docker_url", safe_docker_url, "text",
+        "http://192.0.2.10:2375");
+  field(h, "Bearer-токен (необязательно)", "docker_token", "", "password",
+        s.docker_token[0] ? "задан, пусто — не менять" : "необязательно");
+  h += "<label class=check><input type=checkbox name=clear_docker_token> "
+       "Удалить токен Docker</label>";
+  field(h, "Интервал, секунд (30..3600)", "docker_interval_s",
+        String(s.docker_interval_s).c_str(), "number");
+  field(h, "Контейнеры на дашборде", "docker_selected", selected, "text",
+        "имена через запятую; пусто — первые 5");
+  h += "</div><p class=muted>CPU/RAM считаются по видимым контейнерам. "
+       "Если socket-proxy закрывает /stats, ресурсы будут показаны как «—»."
+       "</p></div></details>";
+
+  h += "<details class=card><summary><span>Transmission</span>"
+       "<small>RPC</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=transmission_enabled ";
+  if (s.transmission_enabled) h += "checked";
+  h += "> Показывать скорость, очередь и активный торрент</label>"
+       "<div class=grid>";
+  field(h, "URL RPC", "transmission_url", safe_transmission_url, "text",
+        "http://192.0.2.11:9091/transmission/rpc");
+  field(h, "Пользователь", "transmission_user", s.transmission_user);
+  field(h, "Пароль", "transmission_password", "", "password",
+        s.transmission_password[0] ? "задан, пусто — не менять" : "необязательно");
+  h += "<label class=check><input type=checkbox name=clear_transmission_password> "
+       "Удалить пароль Transmission</label>";
+  field(h, "Интервал, секунд (10..600)", "transmission_interval_s",
+        String(s.transmission_interval_s).c_str(), "number");
+  h += "</div><p class=muted>Basic Auth и X-Transmission-Session-Id "
+       "обрабатываются автоматически.</p></div></details>";
+
+  h += "<details class=card><summary><span>OpenCode</span>"
+       "<small>status proxy</small></summary><div class=body>";
+  h += "<label class=check><input type=checkbox name=opencode_enabled ";
+  if (s.opencode_enabled) h += "checked";
+  h += "> Показывать статус OpenCode</label><div class=grid>";
+  field(h, "URL локального прокси", "opencode_url", safe_opencode_url, "text",
+        "http://192.0.2.13:8099/status");
+  field(h, "Bearer-токен", "opencode_token", "", "password",
+        s.opencode_token[0] ? "задан, пусто — не менять" : "необязательно");
+  h += "<label class=check><input type=checkbox name=clear_opencode_token> "
+       "Удалить токен OpenCode</label>";
+  field(h, "Интервал, секунд (30..3600)", "opencode_interval_s",
+        String(s.opencode_interval_s).c_str(), "number");
+  h += "</div><p class=muted>Компактный JSON от локального прокси; формат — "
+       "в docs/EXTERNAL_DATA.md, готовый прокси — "
+       "scripts/opencode_status_proxy.py.</p></div></details>";
+
+  h += "<details class=card><summary><span>ICMP-пинги</span>"
+       "<small>GW / WG / DNS</small></summary><div class=body><div class=grid>";
   field(h, "GW", "ping_gw", s.ping_gw);
-  field(h, "VPS", "ping_vps", s.ping_vps);
+  field(h, "WG", "ping_vps", s.ping_vps);
   field(h, "DNS", "ping_dns", s.ping_dns);
-  h += "</div></section>";
+  h += "</div></div></details>";
 
-  h += "<section><h2>OTA</h2>";
+  h += "<details class=card><summary><span>OTA и обновления</span>"
+       "<small>GitHub Pages</small></summary><div class=body>";
   field(h, "Manifest URL", "ota_url", s.ota_manifest_url);
-  h += "</section>";
+  h += "<label class=check><input type=checkbox name=auto_ota ";
+  if (s.auto_ota) h += "checked";
+  h += "> Автоматически проверять OTA</label></div></details>";
 
-  h += "<button type=submit>Сохранить и перезагрузить</button></form>";
+  h += "<div class=actions><button type=submit>"
+       "Сохранить и перезагрузить</button></div></form>";
   h += page_foot("HTTP Basic передаётся по локальной сети без шифрования. "
                  "Не используйте этот интерфейс в недоверенной сети.");
   return h;
@@ -237,6 +563,9 @@ String WebServerService::update_page(const String& message) const {
        "приостанавливается.</p>";
   if (message.length()) h += "<p class=ok>" + esc(message) + "</p>";
   h += "<section><form method=post action=/update enctype=multipart/form-data>"
+       "<input type=hidden name=csrf value=\"";
+  h += csrf_token_;
+  h += "\">"
        "<input type=file name=firmware accept='.bin,application/octet-stream' required>"
        "<button type=submit>Загрузить и перезагрузить</button></form></section>";
   h += "<p><a class=btn href=/logs>Логи</a>";
@@ -259,23 +588,89 @@ void WebServerService::handle_config_post() {
     send_auth_required();
     return;
   }
+  if (!same_origin_request() || !validate_csrf()) {
+    server_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
+    return;
+  }
+  if (server_.clientContentLength() > static_cast<int>(kMaxConfigBodyBytes)) {
+    server_.send(413, "text/plain; charset=utf-8", "Request body too large");
+    return;
+  }
+
   Settings s = settings_.get();
-  copy_arg(server_.arg("wifi_ssid"), s.wifi_ssid, sizeof(s.wifi_ssid));
-  copy_arg(server_.arg("wifi_pass"), s.wifi_password, sizeof(s.wifi_password), true);
-  copy_arg(server_.arg("admin_user"), s.admin_user, sizeof(s.admin_user));
-  copy_arg(server_.arg("admin_pass"), s.admin_password, sizeof(s.admin_password), true);
-  copy_arg(server_.arg("tz"), s.timezone, sizeof(s.timezone));
-  copy_arg(server_.arg("wx_lat"), s.weather_lat, sizeof(s.weather_lat));
-  copy_arg(server_.arg("wx_lon"), s.weather_lon, sizeof(s.weather_lon));
-  copy_arg(server_.arg("ping_gw"), s.ping_gw, sizeof(s.ping_gw));
-  copy_arg(server_.arg("ping_vps"), s.ping_vps, sizeof(s.ping_vps));
-  copy_arg(server_.arg("ping_dns"), s.ping_dns, sizeof(s.ping_dns));
-  copy_arg(server_.arg("ota_url"), s.ota_manifest_url, sizeof(s.ota_manifest_url));
+  const Settings previous = s;
+  const String wifi_ssid = server_.arg("wifi_ssid");
+  const String wifi_pass = server_.arg("wifi_pass");
+  const String admin_user = server_.arg("admin_user");
+  const String admin_pass = server_.arg("admin_pass");
+  const String timezone = server_.arg("tz");
+  const String weather_lat = server_.arg("wx_lat");
+  const String weather_lon = server_.arg("wx_lon");
+  const String ping_gw = server_.arg("ping_gw");
+  const String ping_vps = server_.arg("ping_vps");
+  const String ping_dns = server_.arg("ping_dns");
+  const String ota_url = server_.arg("ota_url");
+  if (!arg_fits(wifi_ssid, sizeof(s.wifi_ssid)) ||
+      !arg_fits(wifi_pass, sizeof(s.wifi_password)) ||
+      !arg_fits(admin_user, sizeof(s.admin_user)) ||
+      !arg_fits(admin_pass, sizeof(s.admin_password)) ||
+      !arg_fits(timezone, sizeof(s.timezone)) ||
+      !arg_fits(weather_lat, sizeof(s.weather_lat)) ||
+      !arg_fits(weather_lon, sizeof(s.weather_lon)) ||
+      !arg_fits(ping_gw, sizeof(s.ping_gw)) ||
+      !arg_fits(ping_vps, sizeof(s.ping_vps)) ||
+      !arg_fits(ping_dns, sizeof(s.ping_dns)) ||
+      !arg_fits(ota_url, sizeof(s.ota_manifest_url))) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Поле настроек слишком длинное"));
+    return;
+  }
+  if (has_control_chars(wifi_ssid) || has_control_chars(wifi_pass) ||
+      has_control_chars(admin_user) || has_control_chars(admin_pass) ||
+      has_control_chars(timezone) || has_control_chars(ping_gw) ||
+      has_control_chars(ping_vps) || has_control_chars(ping_dns) ||
+      has_control_chars(ota_url)) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Недопустимые управляющие символы"));
+    return;
+  }
+  if (admin_user.indexOf(':') >= 0) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Имя администратора не должно содержать ':'"));
+    return;
+  }
+  if (!valid_coordinate(weather_lat, -90.0, 90.0) ||
+      !valid_coordinate(weather_lon, -180.0, 180.0) ||
+      (weather_lat.length() == 0) != (weather_lon.length() == 0)) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Координаты погоды: число, широта -90..90, долгота -180..180"));
+    return;
+  }
+  if (ota_url.length() != 0 &&
+      (!ota_url.startsWith("https://") ||
+       !settings_valid_url(ota_url.c_str()))) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Manifest URL должен быть https://"));
+    return;
+  }
+
+  copy_arg(wifi_ssid, s.wifi_ssid, sizeof(s.wifi_ssid));
+  copy_arg(wifi_pass, s.wifi_password, sizeof(s.wifi_password), true);
+  copy_arg(admin_user, s.admin_user, sizeof(s.admin_user));
+  copy_arg(admin_pass, s.admin_password, sizeof(s.admin_password), true);
+  copy_arg(timezone, s.timezone, sizeof(s.timezone));
+  copy_arg(weather_lat, s.weather_lat, sizeof(s.weather_lat));
+  copy_arg(weather_lon, s.weather_lon, sizeof(s.weather_lon));
+  copy_arg(ping_gw, s.ping_gw, sizeof(s.ping_gw));
+  copy_arg(ping_vps, s.ping_vps, sizeof(s.ping_vps));
+  copy_arg(ping_dns, s.ping_dns, sizeof(s.ping_dns));
+  copy_arg(ota_url, s.ota_manifest_url, sizeof(s.ota_manifest_url));
 
   const String purifier_ip = server_.arg("purifier_ip");
   const String purifier_token = server_.arg("purifier_token");
   if (purifier_ip.length() > sizeof(s.purifier_ip) - 1 ||
-      purifier_token.length() > sizeof(s.purifier_token) - 1) {
+      purifier_token.length() > sizeof(s.purifier_token) - 1 ||
+      has_control_chars(purifier_ip) || has_control_chars(purifier_token)) {
     server_.send(400, "text/html; charset=utf-8",
                  config_page("Очиститель: слишком длинный IP или токен"));
     return;
@@ -283,6 +678,105 @@ void WebServerService::handle_config_post() {
   copy_arg(purifier_ip, s.purifier_ip, sizeof(s.purifier_ip));
   copy_arg(purifier_token, s.purifier_token, sizeof(s.purifier_token), true);
   s.purifier_enabled = server_.hasArg("purifier_enabled");
+
+  const String docker_url = server_.arg("docker_url");
+  const String docker_token = server_.arg("docker_token");
+  const String docker_selected = server_.arg("docker_selected");
+  const String transmission_url = server_.arg("transmission_url");
+  const String transmission_user = server_.arg("transmission_user");
+  const String transmission_password = server_.arg("transmission_password");
+  const String opencode_url = server_.arg("opencode_url");
+  const String opencode_token = server_.arg("opencode_token");
+  if (!arg_fits(docker_url, sizeof(s.docker_url)) ||
+      !arg_fits(docker_token, sizeof(s.docker_token)) ||
+      !arg_fits(docker_selected, 192) ||
+      !arg_fits(transmission_url, sizeof(s.transmission_url)) ||
+      !arg_fits(transmission_user, sizeof(s.transmission_user)) ||
+      !arg_fits(transmission_password, sizeof(s.transmission_password)) ||
+      !arg_fits(opencode_url, sizeof(s.opencode_url)) ||
+      !arg_fits(opencode_token, sizeof(s.opencode_token))) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Внешние сервисы: слишком длинный адрес или токен"));
+    return;
+  }
+  if (has_control_chars(docker_url) || has_control_chars(docker_token) ||
+      has_control_chars(docker_selected) ||
+      has_control_chars(transmission_url) ||
+      has_control_chars(transmission_user) ||
+      has_control_chars(transmission_password) ||
+      has_control_chars(opencode_url) || has_control_chars(opencode_token)) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Внешние сервисы: недопустимые управляющие символы"));
+    return;
+  }
+  copy_arg(docker_url, s.docker_url, sizeof(s.docker_url));
+  copy_arg(docker_token, s.docker_token, sizeof(s.docker_token), true);
+  char selection_error[192] = {};
+  if (!parse_docker_selection(docker_selected.c_str(), s, selection_error,
+                              sizeof(selection_error))) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page(selection_error));
+    return;
+  }
+  copy_arg(transmission_url, s.transmission_url, sizeof(s.transmission_url));
+  copy_arg(transmission_user, s.transmission_user,
+           sizeof(s.transmission_user));
+  copy_arg(transmission_password, s.transmission_password,
+           sizeof(s.transmission_password), true);
+  copy_arg(opencode_url, s.opencode_url, sizeof(s.opencode_url));
+  copy_arg(opencode_token, s.opencode_token, sizeof(s.opencode_token),
+           true);
+
+  // Empty secret means "keep current" only while the endpoint stays the same.
+  // Changing the host must never forward the old token to a new destination.
+  if (docker_token.length() == 0 &&
+      std::strcmp(s.docker_url, previous.docker_url) != 0) {
+    std::memset(s.docker_token, 0, sizeof(s.docker_token));
+  }
+  if (transmission_password.length() == 0 &&
+      (std::strcmp(s.transmission_url, previous.transmission_url) != 0 ||
+       std::strcmp(s.transmission_user, previous.transmission_user) != 0)) {
+    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
+  }
+  if (opencode_token.length() == 0 &&
+      std::strcmp(s.opencode_url, previous.opencode_url) != 0) {
+    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
+  }
+  if (purifier_token.length() == 0 &&
+      std::strcmp(s.purifier_ip, previous.purifier_ip) != 0) {
+    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
+    s.purifier_enabled = false;
+  }
+  if (server_.hasArg("clear_purifier_token")) {
+    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
+    s.purifier_enabled = false;
+  }
+  if (server_.hasArg("clear_docker_token")) {
+    std::memset(s.docker_token, 0, sizeof(s.docker_token));
+  }
+  if (server_.hasArg("clear_transmission_password")) {
+    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
+  }
+  if (server_.hasArg("clear_opencode_token")) {
+    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
+  }
+
+  s.rotation_enabled = server_.hasArg("rotation_enabled");
+  s.rotation_interval_s =
+      parse_interval_arg(server_.arg("rotation_interval_s"),
+                         s.rotation_interval_s);
+  s.purifier_interval_s =
+      parse_interval_arg(server_.arg("purifier_interval_s"),
+                         s.purifier_interval_s);
+  s.docker_enabled = server_.hasArg("docker_enabled");
+  s.docker_interval_s =
+      parse_interval_arg(server_.arg("docker_interval_s"), s.docker_interval_s);
+  s.transmission_enabled = server_.hasArg("transmission_enabled");
+  s.transmission_interval_s = parse_interval_arg(
+      server_.arg("transmission_interval_s"), s.transmission_interval_s);
+  s.opencode_enabled = server_.hasArg("opencode_enabled");
+  s.opencode_interval_s = parse_interval_arg(
+      server_.arg("opencode_interval_s"), s.opencode_interval_s);
 
   s.schedule.enabled = server_.hasArg("schedule_enabled");
   if (!parse_hhmm(server_.arg("evening_start").c_str(), s.schedule.evening_min) ||
@@ -293,10 +787,42 @@ void WebServerService::handle_config_post() {
                  config_page("Расписание: укажите время как HH:MM и порядок день < вечер < ночь"));
     return;
   }
-  copy_arg(server_.arg("note"), s.note, sizeof(s.note));
+  const String note = server_.arg("note");
+  if (!arg_fits(note, sizeof(s.note)) || has_control_chars(note)) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page("Заметка слишком длинная или содержит управляющие символы"));
+    return;
+  }
+  copy_arg(note, s.note, sizeof(s.note));
 
-  const int bright = server_.arg("bright").toInt();
-  if (bright >= 10 && bright <= 100) s.brightness = static_cast<uint8_t>(bright);
+  if (server_.hasArg("bright")) {
+    uint8_t bright = 0;
+    if (!parse_percent_arg(server_.arg("bright"), bright)) {
+      server_.send(400, "text/html; charset=utf-8",
+                   config_page("Яркость: введите целое число 0..100"));
+      return;
+    }
+    s.brightness = bright;
+  }
+  if (server_.hasArg("evening_brightness")) {
+    uint8_t evening_bright = 0;
+    if (!parse_percent_arg(server_.arg("evening_brightness"),
+                           evening_bright)) {
+      server_.send(400, "text/html; charset=utf-8",
+                   config_page("Яркость вечера: введите целое число 0..100"));
+      return;
+    }
+    s.evening_brightness = evening_bright;
+  }
+  if (server_.hasArg("night_brightness")) {
+    uint8_t night_bright = 0;
+    if (!parse_percent_arg(server_.arg("night_brightness"), night_bright)) {
+      server_.send(400, "text/html; charset=utf-8",
+                   config_page("Яркость ночи: введите целое число 0..100"));
+      return;
+    }
+    s.night_brightness = night_bright;
+  }
   s.auto_ota = server_.hasArg("auto_ota");
   s.weather_enabled = server_.hasArg("weather_enabled");
   const int date_format = server_.arg("date_format").toInt();
@@ -335,6 +861,12 @@ void WebServerService::handle_config_post() {
     return;
   }
 
+  char error[192] = {};
+  if (!settings_validate_external(s, error, sizeof(error))) {
+    server_.send(400, "text/html; charset=utf-8", config_page(error));
+    return;
+  }
+
   if (!settings_.save_checked(s)) {
     server_.send(500, "text/html; charset=utf-8",
                  config_page("Не удалось сохранить настройки в NVS"));
@@ -368,31 +900,74 @@ void WebServerService::handle_logs() {
 }
 
 void WebServerService::handle_upload_write() {
+  watchdog_kick(WatchdogTask::Net);
   HTTPUpload& up = server_.upload();
   if (up.status == UPLOAD_FILE_START) {
-    upload_allowed_ = authorized();
+    upload_allowed_ = authorized() && same_origin_request() && validate_csrf();
     upload_ok_ = false;
-    if (!upload_allowed_) return;
-    LOGI("update: upload start %s", up.filename.c_str());
+    upload_bytes_ = 0;
+    upload_started_ms_ = millis();
+    if (!upload_allowed_) {
+      LOGW("update: rejected (auth/origin/csrf)");
+      server_.client().stop();
+      return;
+    }
+    const int content_length = server_.clientContentLength();
+    if (content_length <= 0 ||
+        static_cast<size_t>(content_length) > kMaxUploadBytes) {
+      fail_upload("invalid Content-Length");
+      return;
+    }
+    LOGI("update: upload start %s", log_safe(up.filename).c_str());
     upload_paused_ = render_pause();
     if (!upload_paused_) {
       upload_ok_ = false;
       apply_current_backlight();
+      server_.client().stop();
       return;
     }
     backlight_set(0);
+    if (!backlight_is_off()) {
+      fail_upload("backlight did not turn off");
+      return;
+    }
     if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
       Update.printError(Serial);
-      upload_ok_ = false;
-    } else {
-      upload_ok_ = true;
+      fail_upload("Update.begin failed");
+      return;
     }
-  } else if (up.status == UPLOAD_FILE_WRITE && upload_allowed_) {
+    upload_ok_ = true;
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (!upload_allowed_) {
+      server_.client().stop();
+      return;
+    }
+    upload_bytes_ += up.currentSize;
+    const uint32_t elapsed_ms = millis() - upload_started_ms_;
+    if (elapsed_ms > kUploadTimeoutMs) {
+      fail_upload("upload timeout");
+      return;
+    }
+    if (elapsed_ms > 5000U &&
+        static_cast<uint64_t>(upload_bytes_) * 1000U <
+            static_cast<uint64_t>(kMinUploadBytesPerSecond) * elapsed_ms) {
+      fail_upload("upload too slow");
+      return;
+    }
+    if (upload_bytes_ > kMaxUploadBytes) {
+      fail_upload("upload exceeds OTA slot");
+      return;
+    }
     if (upload_ok_ && Update.write(up.buf, up.currentSize) != up.currentSize) {
       Update.printError(Serial);
-      upload_ok_ = false;
+      fail_upload("Update.write failed");
+      return;
     }
   } else if (up.status == UPLOAD_FILE_END) {
+    if (upload_bytes_ > kMaxUploadBytes) {
+      fail_upload("upload exceeds OTA slot");
+      return;
+    }
     LOGI("update: upload end, %u bytes", static_cast<unsigned>(up.totalSize));
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     LOGE("update: upload aborted by client");
@@ -409,7 +984,27 @@ void WebServerService::handle_upload_write() {
 
 void WebServerService::handle_upload_done() {
   if (!authorized()) {
+    if (upload_paused_) {
+      Update.abort();
+      render_resume();
+      apply_current_backlight();
+      upload_paused_ = false;
+    }
+    upload_allowed_ = false;
+    upload_ok_ = false;
     send_auth_required();
+    return;
+  }
+  if (!validate_csrf()) {
+    if (upload_paused_) {
+      Update.abort();
+      render_resume();
+      apply_current_backlight();
+      upload_paused_ = false;
+    }
+    upload_allowed_ = false;
+    upload_ok_ = false;
+    server_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
     return;
   }
   if (upload_allowed_ && upload_ok_ && !Update.hasError() && Update.end(true)) {
@@ -423,11 +1018,14 @@ void WebServerService::handle_upload_done() {
     ESP.restart();
     return;
   }
+  Update.abort();
   if (upload_paused_) {
     render_resume();
     apply_current_backlight();
     upload_paused_ = false;
   }
+  upload_allowed_ = false;
+  upload_ok_ = false;
   server_.send(500, "text/html; charset=utf-8",
                update_page("Ошибка записи. Проверьте .bin и разделы OTA."));
 }

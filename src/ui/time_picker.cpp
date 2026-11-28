@@ -130,9 +130,9 @@ void time_picker_create(TimePicker& p) {
   lv_obj_set_style_text_align(minutes_caption, LV_TEXT_ALIGN_CENTER, 0);
 
   char hours[96];
-  char minutes[48];
+  char minutes[192];
   build_options(hours, sizeof(hours), 24, 1);
-  build_options(minutes, sizeof(minutes), 12, 5);
+  build_options(minutes, sizeof(minutes), 60, 1);
 
   p.hour_roller = lv_roller_create(p.panel);
   lv_obj_set_pos(p.hour_roller, 66, 100);
@@ -212,8 +212,7 @@ void time_picker_show(TimePicker& p, const char* title, uint16_t minutes,
   lv_roller_set_selected(p.hour_roller,
                          static_cast<uint32_t>(minutes / 60U), LV_ANIM_OFF);
   lv_roller_set_selected(p.minute_roller,
-                         static_cast<uint32_t>((minutes % 60U) / 5U),
-                         LV_ANIM_OFF);
+                         static_cast<uint32_t>(minutes % 60U), LV_ANIM_OFF);
 
   remove_flags(p.overlay, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_to_index(p.overlay, -1);
@@ -252,10 +251,10 @@ uint16_t time_picker_minutes(const TimePicker& p) {
   if (hour > 23U) {
     hour = 23U;
   }
-  if (slot > 11U) {
-    slot = 11U;
+  if (slot > 59U) {
+    slot = 59U;
   }
-  return static_cast<uint16_t>(hour * 60U + slot * 5U);
+  return static_cast<uint16_t>(hour * 60U + slot);
 }
 
 }  // namespace ui

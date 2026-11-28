@@ -22,11 +22,14 @@ struct WeatherInfo {
   bool valid = false;
   int16_t temp_c = 0;
   int16_t feels_like_c = 0;
-  int16_t pm25 = 0;
-  int16_t aqi = 0;
+  int16_t humidity = -1;
+  int16_t wind_ms = -1;
+  int16_t pm25 = -1;
+  int16_t aqi = -1;
   int16_t weather_code = -1;
   char condition[24] = "";
   char status[40] = "";
+  uint32_t updated_uptime_s = 0;
 };
 
 struct PingInfo {
@@ -57,6 +60,87 @@ struct ExternalInfo {
   bool humidity_valid = false;
   int16_t filter_life = -1;
   int16_t tvoc = -1;
+  uint32_t updated_uptime_s = 0;
+};
+
+constexpr size_t kMaxDockerContainers = 5;
+constexpr size_t kMaxDockerAvailable = 16;
+constexpr size_t kMaxDockerSelected = 5;
+
+struct DockerContainer {
+  char name[32] = "";
+  char state[12] = "";  // "up", "down", "paused"
+};
+
+struct DockerInfo {
+  bool enabled = false;
+  bool configured = false;
+  bool valid = false;
+  bool online = false;
+  char url[128] = "";
+  bool token_set = false;
+  uint16_t interval_s = 60;
+  char status[48] = "";
+  uint8_t count = 0;
+  uint8_t running = 0;
+  uint8_t available_count = 0;
+  DockerContainer available[kMaxDockerAvailable];
+  uint8_t selected_count = 0;
+  char selected[kMaxDockerSelected][32] = {};
+  DockerContainer containers[kMaxDockerContainers];
+  bool resources_valid = false;
+  uint8_t cpu_pct = 0;
+  uint8_t ram_pct = 0;
+  uint32_t updated_uptime_s = 0;
+};
+
+struct TransmissionInfo {
+  bool enabled = false;
+  bool configured = false;
+  bool valid = false;
+  bool online = false;
+  char url[128] = "";
+  char user[32] = "";
+  bool password_set = false;
+  uint16_t interval_s = 15;
+  char status[48] = "";
+  uint32_t down_bps = 0;
+  uint32_t up_bps = 0;
+  uint16_t active = 0;
+  uint16_t queued = 0;
+  uint64_t downloaded_bytes = 0;
+  uint64_t total_bytes = 0;
+  char torrent_name[64] = "";
+  uint8_t progress_pct = 0;
+  bool torrent_valid = false;
+  uint32_t updated_uptime_s = 0;
+};
+
+constexpr size_t kOpenCodeComponentCount = 2;
+constexpr size_t kOpenCodeUsageMeterCount = 3;
+
+/** Remaining allowance meter shown on the OpenCode status card. */
+struct OpenCodeUsageMeter {
+  uint8_t remaining_pct = 0;
+  bool valid = false;
+};
+
+/** Per-service status shown on the OpenCode status card. */
+struct OpenCodeInfo {
+  bool enabled = false;
+  bool configured = false;
+  bool valid = false;
+  bool online = false;
+  char url[128] = "";
+  bool token_set = false;
+  uint16_t interval_s = 60;
+  char status[48] = "";
+  char overall[16] = "";  // operational / degraded / outage / unknown
+  bool stale = false;
+  // inference, go in that order.
+  char components[kOpenCodeComponentCount][16] = {};
+  // rolling (5h), weekly, monthly in that order.
+  OpenCodeUsageMeter usage[kOpenCodeUsageMeterCount];
   uint32_t updated_uptime_s = 0;
 };
 
@@ -114,12 +198,17 @@ struct AppState {
   TimeInfo time;
   WeatherInfo weather;
   ExternalInfo external;
+  DockerInfo docker;
+  TransmissionInfo transmission;
+  OpenCodeInfo opencode;
   PingInfo pings[kMaxPingTargets];
   OtaInfo ota;
   bool wifi_connected = false;
   int8_t wifi_rssi = 0;
   char ip[16] = "";
   uint8_t brightness = 80;
+  uint8_t evening_brightness = 48;
+  uint8_t night_brightness = 20;
   bool night_mode = false;
   DisplayMode display_mode = DisplayMode::Day;
   NightSchedule schedule;
@@ -137,13 +226,16 @@ struct AppState {
   uint32_t flash_total = 0;
   uint32_t ram_free = 0;
   uint32_t ram_total = 0;
+  bool rotation_enabled = true;
+  uint16_t rotation_interval_s = 30;
+  uint16_t purifier_interval_s = 300;
   uint32_t revision = 0;
   SetupInfo setup;
   SdImportInfo sd_import;
 };
 
 constexpr size_t kPingGateway = 0;
-constexpr size_t kPingVps = 1;
+constexpr size_t kPingWg = 1;
 constexpr size_t kPingDns = 2;
 
 }  // namespace tablo

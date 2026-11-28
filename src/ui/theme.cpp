@@ -8,6 +8,10 @@ namespace {
 
 Theme g_theme;
 
+constexpr size_t kMaxScreens = 24;
+lv_obj_t* g_screens[kMaxScreens] = {};
+size_t g_screen_count = 0;
+
 Palette make_palette(DisplayMode mode) {
   Palette p{};
   if (mode == DisplayMode::Night) {
@@ -22,6 +26,7 @@ Palette make_palette(DisplayMode mode) {
     p.green = lv_color_hex(0x2FA878);
     p.red = lv_color_hex(0xC85A5A);
     p.amber = lv_color_hex(0xB98A33);
+    p.orange = lv_color_hex(0xD9772E);
     p.blue = lv_color_hex(0x4F7DB8);
     p.dark_text = lv_color_hex(0x020508);
   } else if (mode == DisplayMode::Evening) {
@@ -36,6 +41,7 @@ Palette make_palette(DisplayMode mode) {
     p.green = lv_color_hex(0x9BCB6B);
     p.red = lv_color_hex(0xE57373);
     p.amber = lv_color_hex(0xFFB74D);
+    p.orange = lv_color_hex(0xFF8A50);
     p.blue = lv_color_hex(0x90A4AE);
     p.dark_text = lv_color_hex(0x1A0F06);
   } else {
@@ -50,6 +56,7 @@ Palette make_palette(DisplayMode mode) {
     p.green = lv_color_hex(0x3DDC97);
     p.red = lv_color_hex(0xFF6B6B);
     p.amber = lv_color_hex(0xF5B942);
+    p.orange = lv_color_hex(0xFF8A3D);
     p.blue = lv_color_hex(0x6EA8FE);
     p.dark_text = lv_color_hex(0x061018);
   }
@@ -65,14 +72,17 @@ void init_base_styles() {
   lv_style_init(&t.divider);
 
   lv_style_init(&t.text14);
+  lv_style_init(&t.text16_bold);
   lv_style_init(&t.text18);
+  lv_style_init(&t.text18_bold);
   lv_style_init(&t.text28);
+  lv_style_init(&t.muted12);
   lv_style_init(&t.muted14);
   lv_style_init(&t.muted18);
   lv_style_init(&t.accent14);
   lv_style_init(&t.accent18);
   lv_style_init(&t.accent28);
-  lv_style_init(&t.clock48);
+  lv_style_init(&t.clock);
 
   lv_style_init(&t.pill);
   lv_style_init(&t.dot_active);
@@ -97,14 +107,17 @@ void init_base_styles() {
 
   /* Fonts never change at runtime. */
   lv_style_set_text_font(&t.text14, &ui_font_14);
+  lv_style_set_text_font(&t.text16_bold, &ui_font_16_bold);
   lv_style_set_text_font(&t.text18, &ui_font_18);
+  lv_style_set_text_font(&t.text18_bold, &ui_font_18_bold);
   lv_style_set_text_font(&t.text28, &ui_font_28);
+  lv_style_set_text_font(&t.muted12, &ui_font_12);
   lv_style_set_text_font(&t.muted14, &ui_font_14);
   lv_style_set_text_font(&t.muted18, &ui_font_18);
   lv_style_set_text_font(&t.accent14, &ui_font_14);
   lv_style_set_text_font(&t.accent18, &ui_font_18);
   lv_style_set_text_font(&t.accent28, &ui_font_28);
-  lv_style_set_text_font(&t.clock48, &lv_font_montserrat_48);
+  lv_style_set_text_font(&t.clock, &ui_font_100_bold);
 
   /* Geometry. */
   lv_style_set_radius(&t.screen, 0);
@@ -179,6 +192,102 @@ void init_base_styles() {
   lv_style_set_line_width(&t.chart, 1);
 }
 
+bool remap_palette_color(lv_color_t color, const Palette& from,
+                         const Palette& to, lv_color_t& out) {
+  // Overlays deliberately use pure black for dimming; it is not a palette
+  // role and must survive theme switches unchanged.
+  if (lv_color_eq(color, lv_color_black())) return false;
+
+  const struct {
+    lv_color_t from;
+    lv_color_t to;
+  } pairs[] = {
+      {from.bg, to.bg},
+      {from.status_bg, to.status_bg},
+      {from.panel, to.panel},
+      {from.panel_alt, to.panel_alt},
+      {from.border, to.border},
+      {from.text, to.text},
+      {from.muted, to.muted},
+      {from.accent, to.accent},
+      {from.green, to.green},
+      {from.red, to.red},
+      {from.amber, to.amber},
+      {from.orange, to.orange},
+      {from.blue, to.blue},
+      {from.dark_text, to.dark_text},
+  };
+  for (const auto& pair : pairs) {
+    if (lv_color_eq(color, pair.from)) {
+      out = pair.to;
+      return true;
+    }
+  }
+  return false;
+}
+
+void remap_local_color(lv_obj_t* obj, lv_style_prop_t prop,
+                       lv_style_selector_t selector, const Palette& from,
+                       const Palette& to) {
+  lv_style_value_t value{};
+  if (lv_obj_get_local_style_prop(obj, prop, &value, selector) !=
+      LV_STYLE_RES_FOUND) {
+    return;
+  }
+  lv_color_t mapped{};
+  if (!remap_palette_color(value.color, from, to, mapped)) return;
+  value.color = mapped;
+  lv_obj_set_local_style_prop(obj, prop, value, selector);
+}
+
+void repaint_object(lv_obj_t* obj, const Palette& from, const Palette& to) {
+  if (obj == nullptr) return;
+
+  constexpr lv_style_selector_t kSelectors[] = {
+      0,
+      LV_PART_INDICATOR,
+      LV_PART_KNOB,
+      LV_PART_SCROLLBAR,
+      LV_PART_SELECTED,
+      LV_PART_ITEMS,
+      LV_PART_CURSOR,
+      LV_STATE_PRESSED,
+      LV_STATE_CHECKED,
+      LV_STATE_FOCUSED,
+      LV_STATE_DISABLED,
+      static_cast<lv_style_selector_t>(LV_PART_INDICATOR | LV_STATE_CHECKED),
+  };
+  constexpr lv_style_prop_t kProps[] = {
+      LV_STYLE_TEXT_COLOR,    LV_STYLE_BG_COLOR,     LV_STYLE_BORDER_COLOR,
+      LV_STYLE_SHADOW_COLOR,  LV_STYLE_LINE_COLOR,   LV_STYLE_OUTLINE_COLOR,
+      LV_STYLE_ARC_COLOR,
+  };
+
+  for (lv_style_prop_t prop : kProps) {
+    for (lv_style_selector_t selector : kSelectors) {
+      remap_local_color(obj, prop, selector, from, to);
+    }
+  }
+
+  const uint32_t children = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < children; ++i) {
+    repaint_object(lv_obj_get_child(obj, i), from, to);
+  }
+}
+
+void repaint_local_colors(const Palette& from, const Palette& to) {
+  for (size_t i = 0; i < g_screen_count; ++i) {
+    if (g_screens[i] != nullptr && lv_obj_is_valid(g_screens[i])) {
+      repaint_object(g_screens[i], from, to);
+    }
+  }
+  // Modals and the on-screen keyboard live on the top layer, not on a screen.
+  lv_obj_t* top = lv_layer_top();
+  if (top != nullptr && lv_obj_is_valid(top)) repaint_object(top, from, to);
+  lv_obj_t* sys = lv_layer_sys();
+  if (sys != nullptr && lv_obj_is_valid(sys)) repaint_object(sys, from, to);
+}
+
 }  // namespace
 
 void theme_init() {
@@ -186,8 +295,24 @@ void theme_init() {
   theme_apply(DisplayMode::Day);
 }
 
+void theme_register_screen(lv_obj_t* screen) {
+  if (screen == nullptr) return;
+  size_t live = 0;
+  for (size_t i = 0; i < g_screen_count; ++i) {
+    if (g_screens[i] == screen) return;
+    if (g_screens[i] != nullptr && lv_obj_is_valid(g_screens[i])) {
+      g_screens[live++] = g_screens[i];
+    }
+  }
+  g_screen_count = live;
+  if (g_screen_count < kMaxScreens) {
+    g_screens[g_screen_count++] = screen;
+  }
+}
+
 void theme_apply(DisplayMode mode) {
   Theme& t = g_theme;
+  const Palette previous = t.palette;
   t.mode = mode;
   t.night = mode == DisplayMode::Night;
   t.palette = make_palette(mode);
@@ -211,14 +336,17 @@ void theme_apply(DisplayMode mode) {
   lv_style_set_bg_opa(&t.divider, LV_OPA_COVER);
 
   lv_style_set_text_color(&t.text14, p.text);
+  lv_style_set_text_color(&t.text16_bold, p.text);
   lv_style_set_text_color(&t.text18, p.text);
+  lv_style_set_text_color(&t.text18_bold, p.text);
   lv_style_set_text_color(&t.text28, p.text);
+  lv_style_set_text_color(&t.muted12, p.muted);
   lv_style_set_text_color(&t.muted14, p.muted);
   lv_style_set_text_color(&t.muted18, p.muted);
   lv_style_set_text_color(&t.accent14, p.accent);
   lv_style_set_text_color(&t.accent18, p.accent);
   lv_style_set_text_color(&t.accent28, p.accent);
-  lv_style_set_text_color(&t.clock48, p.text);
+  lv_style_set_text_color(&t.clock, p.text);
 
   lv_style_set_bg_color(&t.pill, p.panel_alt);
   lv_style_set_bg_opa(&t.pill, LV_OPA_COVER);
@@ -269,6 +397,17 @@ void theme_apply(DisplayMode mode) {
 
   /* Styles are shared by many widgets; notify everything at once. */
   lv_obj_report_style_change(nullptr);
+
+  // Widgets built on the default theme (keyboard, roller, text area) keep the
+  // palette they were initialised with, so re-initialise it as well.
+  lv_display_t* display = lv_display_get_default();
+  if (display != nullptr) {
+    lv_theme_default_init(display, p.accent, p.green, true, &ui_font_14);
+  }
+
+  // Local style colours set directly from palette() bypass the shared styles
+  // and have to be remapped explicitly.
+  repaint_local_colors(previous, p);
 }
 
 Theme& theme() {

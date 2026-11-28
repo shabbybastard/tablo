@@ -86,8 +86,10 @@ void SdConfigService::scan_card() {
       std::snprintf(error_, sizeof(error_), "Не удалось прочитать файл с карты");
     } else {
       Settings parsed;
+      const Settings current = settings_.get();
       char error[192] = {};
-      if (parse_settings_json(buffer.get(), length, parsed, error, sizeof(error))) {
+      if (parse_settings_json(buffer.get(), length, parsed, error, sizeof(error),
+                             &current)) {
         parsed_ = parsed;
         parsed_hash_ = settings_config_hash(buffer.get(), length);
         config_state_ = ConfigState::Ready;

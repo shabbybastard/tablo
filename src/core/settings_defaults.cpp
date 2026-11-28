@@ -3,9 +3,11 @@
 #include <cstddef>
 #include <cstring>
 
+#if !defined(TABLO_PREVIEW)
 #if defined(__has_include)
 #if __has_include("secrets.h")
 #include "secrets.h"
+#endif
 #endif
 #endif
 

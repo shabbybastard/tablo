@@ -39,7 +39,7 @@ hsync_polarity=1, front=10, pulse=8,  back=50
 vsync_polarity=1, front=10, pulse=8,  back=20
 pclk_active_neg=0, prefer_speed=12 MHz
 de_idle_high=0, pclk_idle_high=0
-bounce_buffer_size_px = 480*16   // PSRAM
+bounce_buffer_size_px = 480*16   // два буфера во internal DRAM
 ```
 
 Более высокий PCLK (14 МГц) встречается в LovyanGFX-конфиге, но 12 МГц

@@ -96,11 +96,15 @@ bool aes_cbc(bool encrypt, const uint8_t key[16], const uint8_t iv_in[16],
 }
 
 int receive_packet(WiFiUDP& udp, uint8_t* buffer, size_t cap,
-                   uint32_t timeout_ms) {
+                   uint32_t timeout_ms, const IPAddress& expected) {
   const uint32_t started = millis();
   while (millis() - started < timeout_ms) {
     const int available = udp.parsePacket();
     if (available > 0) {
+      if (udp.remoteIP() != expected || udp.remotePort() != kPort) {
+        udp.flush();
+        continue;
+      }
       if (static_cast<size_t>(available) > cap) {
         return -2;
       }
@@ -179,7 +183,7 @@ bool MiioClient::handshake(WiFiUDP& udp, const IPAddress& ip,
       continue;
     }
     const int length = receive_packet(udp, packet_, sizeof(packet_),
-                                      kHandshakeTimeoutMs);
+                                      kHandshakeTimeoutMs, ip);
     if (length >= static_cast<int>(kHeaderSize) && packet_[0] == 0x21 &&
         packet_[1] == 0x31 &&
         ((static_cast<uint16_t>(packet_[2]) << 8) | packet_[3]) ==
@@ -246,7 +250,7 @@ bool MiioClient::transact(WiFiUDP& udp, const IPAddress& ip,
   }
 
   const int length =
-      receive_packet(udp, packet_, sizeof(packet_), kResponseTimeoutMs);
+      receive_packet(udp, packet_, sizeof(packet_), kResponseTimeoutMs, ip);
   if (length < static_cast<int>(kHeaderSize)) {
     set_error(error, error_cap, "Устройство не отвечает");
     return false;

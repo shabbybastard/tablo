@@ -9,7 +9,9 @@
 
 #include "backlight.h"
 #include "core/date_format.h"
+#include "core/docker.h"
 #include "core/miio.h"
+#include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "core/version.h"
 #include "http_client.h"
@@ -17,13 +19,108 @@
 #include "ota_github.h"
 #include "ping.h"
 #include "qemu.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
 constexpr uint32_t kWeatherInterval = 15UL * 60UL * 1000UL;
 constexpr uint32_t kPingInterval = 30UL * 1000UL;
 constexpr uint32_t kOtaInterval = 6UL * 60UL * 60UL * 1000UL;
-constexpr uint32_t kExternalInterval = 5UL * 60UL * 1000UL;
+
+constexpr uint32_t kServiceRetryMs[] = {30000, 60000, 120000, 300000, 600000};
+constexpr size_t kServiceRetryCount =
+    sizeof(kServiceRetryMs) / sizeof(kServiceRetryMs[0]);
+constexpr uint32_t kTransmissionRetryMs[] = {15000, 30000, 60000, 120000,
+                                             300000};
+constexpr size_t kTransmissionRetryCount =
+    sizeof(kTransmissionRetryMs) / sizeof(kTransmissionRetryMs[0]);
+
+bool due(uint32_t now_ms, uint32_t next_ms) {
+  if (next_ms == 0) return true;
+  return static_cast<int32_t>(now_ms - next_ms) >= 0;
+}
+
+uint16_t clamped_interval_s(uint16_t interval_s, uint16_t min_s,
+                            uint16_t max_s) {
+  if (interval_s < min_s) interval_s = min_s;
+  if (interval_s > max_s) interval_s = max_s;
+  return interval_s;
+}
+
+uint32_t clamped_interval_ms(uint16_t interval_s, uint16_t min_s,
+                             uint16_t max_s) {
+  return static_cast<uint32_t>(
+             clamped_interval_s(interval_s, min_s, max_s)) *
+         1000U;
+}
+
+uint32_t retry_delay_ms(uint8_t fail_count, const uint32_t* delays,
+                        size_t count) {
+  if (delays == nullptr || count == 0) return 30000;
+  size_t index = fail_count > 0 ? static_cast<size_t>(fail_count - 1) : 0;
+  if (index >= count) index = count - 1;
+  return delays[index];
+}
+
+void clear_docker_data(DockerInfo& info) {
+  info.valid = false;
+  info.online = false;
+  info.count = 0;
+  info.running = 0;
+  info.available_count = 0;
+  info.resources_valid = false;
+  info.cpu_pct = 0;
+  info.ram_pct = 0;
+  info.updated_uptime_s = 0;
+  for (size_t i = 0; i < kMaxDockerContainers; ++i) {
+    info.containers[i].name[0] = '\0';
+    info.containers[i].state[0] = '\0';
+  }
+  for (size_t i = 0; i < kMaxDockerAvailable; ++i) {
+    info.available[i].name[0] = '\0';
+    info.available[i].state[0] = '\0';
+  }
+}
+
+void copy_docker_selection(const Settings& settings, DockerInfo& info) {
+  const uint8_t count = settings.docker_selected_count < kMaxDockerSelected
+                            ? settings.docker_selected_count
+                            : static_cast<uint8_t>(kMaxDockerSelected);
+  info.selected_count = count;
+  for (size_t i = 0; i < kMaxDockerSelected; ++i) {
+    std::snprintf(info.selected[i], sizeof(info.selected[i]), "%s",
+                  i < count ? settings.docker_selected[i] : "");
+  }
+}
+
+void clear_transmission_data(TransmissionInfo& info) {
+  info.valid = false;
+  info.online = false;
+  info.down_bps = 0;
+  info.up_bps = 0;
+  info.active = 0;
+  info.queued = 0;
+  info.downloaded_bytes = 0;
+  info.total_bytes = 0;
+  info.torrent_name[0] = '\0';
+  info.progress_pct = 0;
+  info.torrent_valid = false;
+  info.updated_uptime_s = 0;
+}
+
+void clear_opencode_data(OpenCodeInfo& info) {
+  info.valid = false;
+  info.online = false;
+  info.overall[0] = '\0';
+  info.stale = false;
+  for (size_t i = 0; i < kOpenCodeComponentCount; ++i) {
+    info.components[i][0] = '\0';
+  }
+  for (size_t i = 0; i < kOpenCodeUsageMeterCount; ++i) {
+    info.usage[i] = OpenCodeUsageMeter{};
+  }
+  info.updated_uptime_s = 0;
+}
 
 }  // namespace
 
@@ -69,6 +166,15 @@ void NetWorker::reset_external_session() {
   // net task and must not be touched from another core.
   reset_external_.store(true, std::memory_order_release);
   request_external_.store(true, std::memory_order_release);
+}
+void NetWorker::request_docker_refresh() {
+  request_docker_.store(true, std::memory_order_release);
+}
+void NetWorker::request_transmission_refresh() {
+  request_transmission_.store(true, std::memory_order_release);
+}
+void NetWorker::request_opencode_refresh() {
+  request_opencode_.store(true, std::memory_order_release);
 }
 
 void NetWorker::update_clock(bool force) {
@@ -133,7 +239,9 @@ void NetWorker::update_wifi_state() {
 }
 
 void NetWorker::sync_external_config(const Settings& settings) {
-  ExternalInfo info = g_state.snapshot().external;
+  const AppState state = g_state.snapshot();
+
+  ExternalInfo info = state.external;
   info.enabled = settings.purifier_enabled;
   std::snprintf(info.ip, sizeof(info.ip), "%s", settings.purifier_ip);
   info.token_set = settings.purifier_token[0] != '\0';
@@ -155,10 +263,91 @@ void NetWorker::sync_external_config(const Settings& settings) {
     std::snprintf(info.status, sizeof(info.status), "Ожидание опроса");
   }
   g_state.update_external(info);
+
+  DockerInfo docker = state.docker;
+  docker.enabled = settings.docker_enabled;
+  std::snprintf(docker.url, sizeof(docker.url), "%s", settings.docker_url);
+  docker.token_set = settings.docker_token[0] != '\0';
+  docker.interval_s = clamped_interval_s(settings.docker_interval_s, 30, 3600);
+  docker.configured = settings_valid_url(settings.docker_url);
+  copy_docker_selection(settings, docker);
+  if (!docker.enabled) {
+    clear_docker_data(docker);
+    std::snprintf(docker.status, sizeof(docker.status), "Выключено");
+  } else if (!docker.configured) {
+    clear_docker_data(docker);
+    std::snprintf(docker.status, sizeof(docker.status), "Не настроено");
+  } else if (!docker.valid) {
+    std::snprintf(docker.status, sizeof(docker.status), "Ожидание опроса");
+  }
+  g_state.update_docker(docker);
+
+  TransmissionInfo transmission = state.transmission;
+  transmission.enabled = settings.transmission_enabled;
+  std::snprintf(transmission.url, sizeof(transmission.url), "%s",
+                settings.transmission_url);
+  std::snprintf(transmission.user, sizeof(transmission.user), "%s",
+                settings.transmission_user);
+  transmission.password_set = settings.transmission_password[0] != '\0';
+  transmission.interval_s =
+      clamped_interval_s(settings.transmission_interval_s, 10, 600);
+  transmission.configured = settings_valid_url(settings.transmission_url);
+  if (!transmission.enabled) {
+    clear_transmission_data(transmission);
+    std::snprintf(transmission.status, sizeof(transmission.status),
+                  "Выключено");
+  } else if (!transmission.configured) {
+    clear_transmission_data(transmission);
+    std::snprintf(transmission.status, sizeof(transmission.status),
+                  "Не настроено");
+  } else if (!transmission.valid) {
+    std::snprintf(transmission.status, sizeof(transmission.status),
+                  "Ожидание опроса");
+  }
+  g_state.update_transmission(transmission);
+
+  OpenCodeInfo opencode = state.opencode;
+  opencode.enabled = settings.opencode_enabled;
+  std::snprintf(opencode.url, sizeof(opencode.url), "%s",
+                settings.opencode_url);
+  opencode.token_set = settings.opencode_token[0] != '\0';
+  opencode.interval_s =
+      clamped_interval_s(settings.opencode_interval_s, 30, 3600);
+  opencode.configured = settings_valid_url(settings.opencode_url);
+  if (!opencode.enabled) {
+    clear_opencode_data(opencode);
+    std::snprintf(opencode.status, sizeof(opencode.status), "Выключено");
+  } else if (!opencode.configured) {
+    clear_opencode_data(opencode);
+    std::snprintf(opencode.status, sizeof(opencode.status), "Не настроено");
+  } else if (!opencode.valid) {
+    std::snprintf(opencode.status, sizeof(opencode.status),
+                  "Ожидание опроса");
+  }
+  g_state.update_opencode(opencode);
+
+  g_state.update_rotation(
+      settings.rotation_enabled,
+      clamped_interval_s(settings.rotation_interval_s, 10, 300));
+  g_state.update_purifier_interval(
+      clamped_interval_s(settings.purifier_interval_s, 60, 3600));
+}
+
+bool NetWorker::settings_unchanged(uint32_t generation) const {
+  if (settings_.generation() == generation) return true;
+  LOGW("net: settings changed during poll, dropping stale result");
+  return false;
 }
 
 void NetWorker::poll_external(const Settings& settings) {
+  const uint32_t generation = settings_.generation();
+  auto publish = [&](const ExternalInfo& value) {
+    if (!settings_unchanged(generation)) return;
+    g_state.update_external(value);
+  };
   const uint32_t now_ms = millis();
+  const uint32_t interval_ms =
+      clamped_interval_ms(settings.purifier_interval_s, 60, 3600);
   ExternalInfo info = g_state.snapshot().external;
   info.enabled = settings.purifier_enabled;
   std::snprintf(info.ip, sizeof(info.ip), "%s", settings.purifier_ip);
@@ -174,8 +363,8 @@ void NetWorker::poll_external(const Settings& settings) {
     info.online = false;
     std::snprintf(info.status, sizeof(info.status), "Выключено");
     external_fail_count_ = 0;
-    next_external_ms_ = now_ms + kExternalInterval;
-    g_state.update_external(info);
+    next_external_ms_ = now_ms + interval_ms;
+    publish(info);
     return;
   }
   if (!info.configured) {
@@ -183,8 +372,8 @@ void NetWorker::poll_external(const Settings& settings) {
     info.online = false;
     std::snprintf(info.status, sizeof(info.status), "Проверьте IP и токен");
     external_fail_count_ = 0;
-    next_external_ms_ = now_ms + kExternalInterval;
-    g_state.update_external(info);
+    next_external_ms_ = now_ms + interval_ms;
+    publish(info);
     LOGW("miio: not configured (ip=%s token=%s)", ip_ok ? "ok" : "bad",
          token_ok ? "set" : "missing");
     return;
@@ -202,7 +391,7 @@ void NetWorker::poll_external(const Settings& settings) {
 
   if (ok) {
     external_fail_count_ = 0;
-    next_external_ms_ = now_ms + kExternalInterval;
+    next_external_ms_ = now_ms + interval_ms;
     std::snprintf(external_model_, sizeof(external_model_), "%s", model);
 
     info.valid = true;
@@ -221,7 +410,7 @@ void NetWorker::poll_external(const Settings& settings) {
     info.updated_uptime_s = now_ms / 1000U;
     std::snprintf(info.model, sizeof(info.model), "%s", model);
     std::snprintf(info.status, sizeof(info.status), "Подключено");
-    g_state.update_external(info);
+    publish(info);
     LOGI("miio: model=%s pm25=%d temp=%d hum=%d filter=%d mode=%d fan=%d",
          model, static_cast<int>(reading.pm25),
          reading.has_temperature ? static_cast<int>(reading.temperature) : -1,
@@ -249,10 +438,219 @@ void NetWorker::poll_external(const Settings& settings) {
   }
   std::snprintf(info.status, sizeof(info.status), "%s",
                 error[0] != '\0' ? error : "Нет связи");
-  g_state.update_external(info);
+  publish(info);
   LOGW("miio: poll failed: %s (next in %u s)",
        error[0] != '\0' ? error : "no response",
        static_cast<unsigned>((next_external_ms_ - now_ms) / 1000U));
+}
+
+void NetWorker::poll_docker(const Settings& settings) {
+  const uint32_t generation = settings_.generation();
+  auto publish = [&](const DockerInfo& value) {
+    if (!settings_unchanged(generation)) return;
+    g_state.update_docker(value);
+  };
+  const uint32_t now_ms = millis();
+  const uint16_t interval_s =
+      clamped_interval_s(settings.docker_interval_s, 30, 3600);
+  const uint32_t interval_ms = static_cast<uint32_t>(interval_s) * 1000U;
+
+  DockerInfo info = g_state.snapshot().docker;
+  info.enabled = settings.docker_enabled;
+  info.configured = settings_valid_url(settings.docker_url);
+  info.interval_s = interval_s;
+  std::snprintf(info.url, sizeof(info.url), "%s", settings.docker_url);
+  info.token_set = settings.docker_token[0] != '\0';
+
+  if (!info.enabled || !info.configured) {
+    clear_docker_data(info);
+    std::snprintf(info.status, sizeof(info.status), "%s",
+                  info.enabled ? "Не настроено" : "Выключено");
+    docker_fail_count_ = 0;
+    next_docker_ms_ = now_ms + interval_ms;
+    publish(info);
+    return;
+  }
+
+  DockerInfo candidate = info;
+  char error[48] = {};
+  const char* selected[kMaxDockerSelected] = {};
+  const uint8_t selected_count =
+      settings.docker_selected_count < kMaxDockerSelected
+          ? settings.docker_selected_count
+          : static_cast<uint8_t>(kMaxDockerSelected);
+  for (uint8_t i = 0; i < selected_count; ++i) {
+    selected[i] = settings.docker_selected[i];
+  }
+  const bool ok = docker_.poll(settings.docker_url, settings.docker_token,
+                               selected, selected_count, candidate, error,
+                               sizeof(error));
+  if (ok) {
+    docker_fail_count_ = 0;
+    next_docker_ms_ = now_ms + interval_ms;
+    candidate.valid = true;
+    candidate.online = true;
+    candidate.interval_s = interval_s;
+    candidate.updated_uptime_s = now_ms / 1000U;
+    std::snprintf(candidate.status, sizeof(candidate.status), "Подключено");
+    publish(candidate);
+    LOGI("docker: %u containers (%u running), cpu=%u%% ram=%u%%%s",
+         static_cast<unsigned>(candidate.count),
+         static_cast<unsigned>(candidate.running),
+         static_cast<unsigned>(candidate.cpu_pct),
+         static_cast<unsigned>(candidate.ram_pct),
+         candidate.resources_valid ? "" : " (no stats)");
+    return;
+  }
+
+  info.online = false;
+  std::snprintf(info.status, sizeof(info.status), "%s",
+                error[0] != '\0' ? error : "Нет связи");
+  if (docker_fail_count_ < kServiceRetryCount) ++docker_fail_count_;
+  next_docker_ms_ = now_ms + retry_delay_ms(docker_fail_count_,
+                                            kServiceRetryMs,
+                                            kServiceRetryCount);
+  publish(info);
+  LOGW("docker: poll failed: %s (next in %u s)",
+       error[0] != '\0' ? error : "no response",
+       static_cast<unsigned>((next_docker_ms_ - now_ms) / 1000U));
+}
+
+void NetWorker::poll_transmission(const Settings& settings) {
+  const uint32_t generation = settings_.generation();
+  auto publish = [&](const TransmissionInfo& value) {
+    if (!settings_unchanged(generation)) return;
+    g_state.update_transmission(value);
+  };
+  const uint32_t now_ms = millis();
+  const uint16_t interval_s =
+      clamped_interval_s(settings.transmission_interval_s, 10, 600);
+  const uint32_t interval_ms = static_cast<uint32_t>(interval_s) * 1000U;
+
+  TransmissionInfo info = g_state.snapshot().transmission;
+  info.enabled = settings.transmission_enabled;
+  info.configured = settings_valid_url(settings.transmission_url);
+  info.interval_s = interval_s;
+  std::snprintf(info.url, sizeof(info.url), "%s", settings.transmission_url);
+  std::snprintf(info.user, sizeof(info.user), "%s",
+                settings.transmission_user);
+  info.password_set = settings.transmission_password[0] != '\0';
+
+  if (!info.enabled || !info.configured) {
+    clear_transmission_data(info);
+    std::snprintf(info.status, sizeof(info.status), "%s",
+                  info.enabled ? "Не настроено" : "Выключено");
+    transmission_fail_count_ = 0;
+    next_transmission_ms_ = now_ms + interval_ms;
+    publish(info);
+    return;
+  }
+
+  TransmissionInfo candidate = info;
+  char error[48] = {};
+  const bool ok = transmission_.poll(
+      settings.transmission_url, settings.transmission_user,
+      settings.transmission_password, candidate, error, sizeof(error));
+  if (ok) {
+    transmission_fail_count_ = 0;
+    next_transmission_ms_ = now_ms + interval_ms;
+    candidate.valid = true;
+    candidate.online = true;
+    candidate.interval_s = interval_s;
+    candidate.updated_uptime_s = now_ms / 1000U;
+    std::snprintf(candidate.status, sizeof(candidate.status), "Подключено");
+    publish(candidate);
+    LOGI("transmission: active=%u queued=%u down=%lu up=%lu%s",
+         static_cast<unsigned>(candidate.active),
+         static_cast<unsigned>(candidate.queued),
+         static_cast<unsigned long>(candidate.down_bps),
+         static_cast<unsigned long>(candidate.up_bps),
+         candidate.torrent_valid ? " torrent=yes" : "");
+    return;
+  }
+
+  info.online = false;
+  std::snprintf(info.status, sizeof(info.status), "%s",
+                error[0] != '\0' ? error : "Нет связи");
+  if (transmission_fail_count_ < kTransmissionRetryCount) {
+    ++transmission_fail_count_;
+  }
+  next_transmission_ms_ =
+      now_ms + retry_delay_ms(transmission_fail_count_, kTransmissionRetryMs,
+                              kTransmissionRetryCount);
+  publish(info);
+  LOGW("transmission: poll failed: %s (next in %u s)",
+       error[0] != '\0' ? error : "no response",
+       static_cast<unsigned>((next_transmission_ms_ - now_ms) / 1000U));
+}
+
+void NetWorker::poll_opencode(const Settings& settings) {
+  const uint32_t generation = settings_.generation();
+  auto publish = [&](const OpenCodeInfo& value) {
+    if (!settings_unchanged(generation)) return;
+    g_state.update_opencode(value);
+  };
+  const uint32_t now_ms = millis();
+  const uint16_t interval_s =
+      clamped_interval_s(settings.opencode_interval_s, 30, 3600);
+  const uint32_t interval_ms = static_cast<uint32_t>(interval_s) * 1000U;
+
+  OpenCodeInfo info = g_state.snapshot().opencode;
+  info.enabled = settings.opencode_enabled;
+  info.configured = settings_valid_url(settings.opencode_url);
+  info.interval_s = interval_s;
+  std::snprintf(info.url, sizeof(info.url), "%s", settings.opencode_url);
+  info.token_set = settings.opencode_token[0] != '\0';
+
+  if (!info.enabled || !info.configured) {
+    clear_opencode_data(info);
+    std::snprintf(info.status, sizeof(info.status), "%s",
+                  info.enabled ? "Не настроено" : "Выключено");
+    opencode_fail_count_ = 0;
+    next_opencode_ms_ = now_ms + interval_ms;
+    publish(info);
+    return;
+  }
+
+  OpenCodeInfo candidate = info;
+  char error[48] = {};
+  const bool ok = opencode_.poll(settings.opencode_url,
+                                   settings.opencode_token, candidate,
+                                   error, sizeof(error));
+  if (ok) {
+    opencode_fail_count_ = 0;
+    next_opencode_ms_ = now_ms + interval_ms;
+    candidate.valid = true;
+    candidate.online = true;
+    candidate.interval_s = interval_s;
+    candidate.updated_uptime_s = now_ms / 1000U;
+    std::snprintf(candidate.status, sizeof(candidate.status), "Подключено");
+    publish(candidate);
+    LOGI("opencode: status=%s inference=%s go=%s limits=%u/%u/%u",
+         candidate.overall, candidate.components[0], candidate.components[1],
+         static_cast<unsigned>(candidate.usage[0].valid
+                                   ? candidate.usage[0].remaining_pct
+                                   : 0),
+         static_cast<unsigned>(candidate.usage[1].valid
+                                   ? candidate.usage[1].remaining_pct
+                                   : 0),
+         static_cast<unsigned>(candidate.usage[2].valid
+                                   ? candidate.usage[2].remaining_pct
+                                   : 0));
+    return;
+  }
+
+  info.online = false;
+  std::snprintf(info.status, sizeof(info.status), "%s",
+                error[0] != '\0' ? error : "Нет связи");
+  if (opencode_fail_count_ < kServiceRetryCount) ++opencode_fail_count_;
+  next_opencode_ms_ = now_ms + retry_delay_ms(opencode_fail_count_,
+                                                kServiceRetryMs,
+                                                kServiceRetryCount);
+  publish(info);
+  LOGW("opencode: poll failed: %s (next in %u s)",
+       error[0] != '\0' ? error : "no response",
+       static_cast<unsigned>((next_opencode_ms_ - now_ms) / 1000U));
 }
 
 void NetWorker::fetch_weather(const Settings& settings) {
@@ -294,7 +692,9 @@ void NetWorker::fetch_weather(const Settings& settings) {
   url += settings.weather_lat;
   url += "&longitude=";
   url += settings.weather_lon;
-  url += "&current=temperature_2m,apparent_temperature,weather_code&timezone=auto";
+  url += "&current=temperature_2m,apparent_temperature,weather_code,";
+  url += "relative_humidity_2m,wind_speed_10m";
+  url += "&wind_speed_unit=ms&timezone=auto";
 
   HttpResponse response;
   WeatherInfo weather;
@@ -324,6 +724,7 @@ void NetWorker::fetch_weather(const Settings& settings) {
 
   weather.status[0] = '\0';
   weather.valid = true;
+  weather.updated_uptime_s = millis() / 1000U;
   weather_fail_count_ = 0;
   next_weather_ms_ = millis() + kWeatherInterval;
   g_state.update_weather(weather);
@@ -369,7 +770,7 @@ void NetWorker::update_pings(const Settings& settings) {
   last_ping_ms_ = millis();
   PingInfo pings[kMaxPingTargets];
   const char* hosts[kMaxPingTargets] = {settings.ping_gw, settings.ping_vps, settings.ping_dns};
-  const char* labels[kMaxPingTargets] = {"GW", "VPS", "DNS"};
+  const char* labels[kMaxPingTargets] = {"GW", "WG", "DNS"};
   for (size_t i = 0; i < kMaxPingTargets; ++i) {
     snprintf(pings[i].label, sizeof(pings[i].label), "%s", labels[i]);
     pings[i].configured = hosts[i][0] != '\0';
@@ -424,6 +825,7 @@ void NetWorker::run() {
   update_clock(true);
   sync_external_config(settings_.get());
   while (true) {
+    watchdog_kick(WatchdogTask::Net);
     web_.loop();
     wifi_.loop();
     update_wifi_state();
@@ -451,19 +853,54 @@ void NetWorker::run() {
         ntp_started_ = false;
         next_ntp_ms_ = 0;
         miio_.reset();
+        transmission_.reset();
         external_model_[0] = '\0';
         external_fail_count_ = 0;
-        next_external_ms_ = millis() + 10000;
+        docker_fail_count_ = 0;
+        transmission_fail_count_ = 0;
+        opencode_fail_count_ = 0;
+        const uint32_t reconnect_ms = millis();
+        next_external_ms_ = reconnect_ms + 10000;
+        next_docker_ms_ = reconnect_ms + 10000;
+        next_transmission_ms_ = reconnect_ms + 10000;
+        next_opencode_ms_ = reconnect_ms + 10000;
         LOGI("net: wifi ip=%s gw=%s dns=%s rssi=%d",
              WiFi.localIP().toString().c_str(),
              WiFi.gatewayIP().toString().c_str(),
              WiFi.dnsIP().toString().c_str(), WiFi.RSSI());
       } else {
         LOGW("net: wifi down");
+        const AppState offline = g_state.snapshot();
+        DockerInfo docker = offline.docker;
+        docker.online = false;
+        if (std::strcmp(docker.status, "Подключено") == 0) {
+          std::snprintf(docker.status, sizeof(docker.status), "Нет связи");
+        }
+        g_state.update_docker(docker);
+        TransmissionInfo transmission = offline.transmission;
+        transmission.online = false;
+        if (std::strcmp(transmission.status, "Подключено") == 0) {
+          std::snprintf(transmission.status, sizeof(transmission.status),
+                        "Нет связи");
+        }
+        g_state.update_transmission(transmission);
+        OpenCodeInfo opencode = offline.opencode;
+        opencode.online = false;
+        if (std::strcmp(opencode.status, "Подключено") == 0) {
+          std::snprintf(opencode.status, sizeof(opencode.status), "Нет связи");
+        }
+        g_state.update_opencode(opencode);
+        ExternalInfo external = offline.external;
+        external.online = false;
+        if (std::strcmp(external.status, "Подключено") == 0) {
+          std::snprintf(external.status, sizeof(external.status), "Нет связи");
+        }
+        g_state.update_external(external);
       }
     }
     if (connected) {
       const uint32_t now_ms = millis();
+      bool external_polled = false;
       if (!ntp_started_) {
         configTzTime(settings.timezone, "pool.ntp.org", "time.cloudflare.com",
                      "162.159.200.1");
@@ -477,7 +914,7 @@ void NetWorker::run() {
           time_valid_ = true;
           LOGI("ntp: time synced (epoch %lld)", static_cast<long long>(now));
         }
-      } else if (now_ms >= next_ntp_ms_) {
+      } else if (due(now_ms, next_ntp_ms_)) {
         const sntp_sync_status_t status = sntp_get_sync_status();
         if (status == SNTP_SYNC_STATUS_RESET) {
           configTzTime(settings.timezone, "pool.ntp.org", "time.cloudflare.com",
@@ -495,7 +932,9 @@ void NetWorker::run() {
       }
       if (now_ms - last_heap_log_ms_ >= 300000U) {
         last_heap_log_ms_ = now_ms;
-        LOGI("heap: free=%u max=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        LOGI("heap: free=%u max=%u net_stack=%u", ESP.getFreeHeap(),
+             ESP.getMaxAllocHeap(),
+             static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
       }
 
       if (!time_valid_ &&
@@ -512,7 +951,7 @@ void NetWorker::run() {
             boot_ota_checked_ = true;
             check_ota(settings, true);
           }
-        } else if (settings.auto_ota && now_ms >= next_ota_ms_) {
+        } else if (settings.auto_ota && due(now_ms, next_ota_ms_)) {
           check_ota(settings, false);
         }
         if (request_update_.exchange(false, std::memory_order_acq_rel)) {
@@ -522,16 +961,19 @@ void NetWorker::run() {
           maybe_install_ota(settings);
         }
         if (request_weather_.exchange(false, std::memory_order_acq_rel) ||
-            now_ms >= next_weather_ms_) {
+            due(now_ms, next_weather_ms_)) {
           // Re-read at fetch time: the weather switch may have changed after
           // the loop snapshot.
           const Settings weather_settings = settings_.get();
           fetch_weather(weather_settings);
+          external_polled = true;
         }
       }
-      if (!qemu_detected() &&
+      // At most one network data source per iteration: a slow Docker or
+      // Transmission host must not turn into a burst of sequential requests.
+      if (!qemu_detected() && !external_polled &&
           (request_external_.exchange(false, std::memory_order_acq_rel) ||
-           now_ms >= next_external_ms_)) {
+           due(now_ms, next_external_ms_))) {
         if (reset_external_.exchange(false, std::memory_order_acq_rel)) {
           miio_.reset();
           external_model_[0] = '\0';
@@ -539,6 +981,25 @@ void NetWorker::run() {
         // Re-read at poll time: IP, token and the enable switch can change
         // while the loop is between iterations.
         poll_external(settings_.get());
+        external_polled = true;
+      }
+      if (!qemu_detected() && !external_polled &&
+          (request_docker_.exchange(false, std::memory_order_acq_rel) ||
+           due(now_ms, next_docker_ms_))) {
+        poll_docker(settings_.get());
+        external_polled = true;
+      }
+      if (!qemu_detected() && !external_polled &&
+          (request_transmission_.exchange(false,
+                                          std::memory_order_acq_rel) ||
+           due(now_ms, next_transmission_ms_))) {
+        poll_transmission(settings_.get());
+        external_polled = true;
+      }
+      if (!qemu_detected() && !external_polled &&
+          (request_opencode_.exchange(false, std::memory_order_acq_rel) ||
+           due(now_ms, next_opencode_ms_))) {
+        poll_opencode(settings_.get());
       }
       if (millis() - last_ping_ms_ > kPingInterval) update_pings(settings);
     }

@@ -2,17 +2,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 
 #include "core/date_format.h"
+#include "core/docker.h"
 #include "core/json.h"
 #include "core/miio.h"
+#include "core/opencode_status.h"
 #include "core/parsers.h"
 #include "core/settings.h"
 #include "core/schedule.h"
 #include "core/settings_json.h"
 #include "core/settings_validate.h"
 #include "core/state_store.h"
+#include "core/transmission.h"
 
 namespace {
 
@@ -117,8 +121,7 @@ void test_json_paths() {
   assert(!doc.get_string_at("missing", 0, nullptr, text, sizeof(text)));
 
   char tiny[4];
-  assert(doc.get_string("name", tiny, sizeof(tiny)));
-  assert(std::strcmp(tiny, "tab") == 0);
+  assert(!doc.get_string("name", tiny, sizeof(tiny)));
 
   const char* expected_escaped =
       "quote \" backslash \\ slash / tab\t unicode \xC3\xA9 smile \xF0\x9F\x98\x80";
@@ -182,6 +185,19 @@ void test_manifest() {
 
   const char* invalid = "{";
   assert(!tablo::parse_manifest(invalid, std::strlen(invalid), unused));
+
+  std::string long_url = "https://example.com/" + std::string(220, 'a');
+  std::string long_manifest =
+      "{\"version\":\"1.0.0\",\"bin_url\":\"" + long_url +
+      "\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}";
+  assert(!tablo::parse_manifest(long_manifest.c_str(), long_manifest.size(),
+                                unused));
+
+  std::string long_version = "{\"version\":\"" + std::string(30, '1') +
+                             "\",\"bin_url\":\"https://example.com/fw.bin\","
+                             "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}";
+  assert(!tablo::parse_manifest(long_version.c_str(), long_version.size(),
+                                unused));
 }
 
 void test_version_compare() {
@@ -192,6 +208,7 @@ void test_version_compare() {
   assert(tablo::version_is_newer("1.2.3-dev", "1.2.2"));
   assert(!tablo::version_is_newer("1.2.3", "1.2.3"));
   assert(!tablo::version_is_newer("1.2.2", "1.2.3"));
+  assert(!tablo::version_is_newer("1.2.4abc", "1.2.3"));
   assert(!tablo::version_is_newer("1.2.3-dev", "1.2.3"));
   assert(!tablo::version_is_newer("1.2.3", "1.2.3-dev"));
   assert(!tablo::version_is_newer("", "1.0.0"));
@@ -203,6 +220,8 @@ void test_weather() {
   WeatherInfo weather;
   weather.pm25 = 7;
   weather.aqi = 33;
+  weather.humidity = 55;
+  weather.wind_ms = 9;
   std::strcpy(weather.condition, "old");
 
   const char* json =
@@ -214,6 +233,27 @@ void test_weather() {
   assert(std::strcmp(weather.condition, "Облачно") == 0);
   assert(weather.pm25 == 7);
   assert(weather.aqi == 33);
+  assert(weather.humidity == 55);
+  assert(weather.wind_ms == 9);
+
+  const char* extras =
+      R"json({"current":{"temperature_2m":10.4,"apparent_temperature":9.6,"weather_code":1,"relative_humidity_2m":63.5,"wind_speed_10m":4.6}})json";
+  assert(tablo::parse_openmeteo_weather(extras, std::strlen(extras), weather));
+  assert(weather.temp_c == 10);
+  assert(weather.feels_like_c == 10);
+  assert(weather.humidity == 64);
+  assert(weather.wind_ms == 5);
+
+  const char* clamped =
+      R"json({"current":{"temperature_2m":0,"apparent_temperature":0,"weather_code":0,"relative_humidity_2m":250,"wind_speed_10m":40000}})json";
+  assert(tablo::parse_openmeteo_weather(clamped, std::strlen(clamped), weather));
+  assert(weather.humidity == 100);
+  assert(weather.wind_ms == 32767);
+
+  const char* dry =
+      R"json({"current":{"temperature_2m":0,"apparent_temperature":0,"weather_code":0,"relative_humidity_2m":-5}})json";
+  assert(tablo::parse_openmeteo_weather(dry, std::strlen(dry), weather));
+  assert(weather.humidity == 0);
 
   const char* null_temp =
       R"json({"current":{"temperature_2m":null,"apparent_temperature":-7.5,"weather_code":3}})json";
@@ -291,6 +331,8 @@ void test_settings() {
   const Settings settings = tablo::default_settings();
 
   assert(settings.brightness == 80);
+  assert(settings.evening_brightness == 48);
+  assert(settings.night_brightness == 20);
   assert(!settings.night_mode);
   assert(settings.auto_ota);
   assert(!settings.schedule.enabled);
@@ -326,9 +368,480 @@ void test_json_exact_lengths() {
   assert(doc.get_string_length("s") == static_cast<int>(std::strlen("hello")));
 
   char tiny[4];
-  assert(doc.get_string("long", tiny, sizeof(tiny)));
-  assert(std::strcmp(tiny, "123") == 0);
+  assert(!doc.get_string("long", tiny, sizeof(tiny)));
   assert(doc.get_string_length("long") == 10);
+
+  const char* multiple = R"json({"a":1}{"b":2})json";
+  JsonDoc multi_doc;
+  assert(!multi_doc.parse(multiple, std::strlen(multiple)));
+  const char* padded = " \n{\"a\":1}\t ";
+  assert(multi_doc.parse(padded, std::strlen(padded)));
+
+  const char* string_root = R"json("abc")json";
+  JsonDoc string_doc;
+  assert(string_doc.parse(string_root, std::strlen(string_root)));
+
+  const std::string max_text = std::to_string(std::numeric_limits<long>::max());
+  const std::string max_json = "{\"huge\":" + max_text + "}";
+  JsonDoc boundary_doc;
+  assert(boundary_doc.parse(max_json.c_str(), max_json.size()));
+  long huge = 0;
+  assert(boundary_doc.get_int("huge", huge));
+  assert(huge == std::numeric_limits<long>::max());
+
+  const char* above_max = R"json({"huge":9223372036854775808})json";
+  JsonDoc above_doc;
+  assert(above_doc.parse(above_max, std::strlen(above_max)));
+  assert(!above_doc.get_int("huge", huge));
+}
+
+void test_json_uint64_and_elements() {
+  const char* json = R"json({
+    "small": 42,
+    "max": 18446744073709551615,
+    "overflow": 18446744073709551616,
+    "negative": -1,
+    "fraction": 1.5,
+    "exponent": 1e3,
+    "text": "7",
+    "names": ["alpha", "beta"],
+    "empty": [],
+    "sizes": [{"n": 18446744073709551615}, {"n": 1.5}, {"n": 7}],
+    "items": [{"names": ["/docker-name", "second"]}, {"names": []}]
+  })json";
+
+  JsonDoc doc;
+  assert(doc.parse(json, std::strlen(json)));
+
+  uint64_t big = 0;
+  assert(doc.get_uint64("small", big));
+  assert(big == 42);
+  assert(doc.get_uint64("max", big));
+  assert(big == UINT64_MAX);
+  assert(!doc.get_uint64("overflow", big));
+  assert(!doc.get_uint64("negative", big));
+  assert(!doc.get_uint64("fraction", big));
+  assert(!doc.get_uint64("exponent", big));
+  assert(!doc.get_uint64("text", big));
+  assert(!doc.get_uint64("missing", big));
+
+  assert(doc.get_uint64_at("sizes", 0, "n", big));
+  assert(big == UINT64_MAX);
+  assert(!doc.get_uint64_at("sizes", 1, "n", big));
+  assert(doc.get_uint64_at("sizes", 2, "n", big));
+  assert(big == 7);
+  assert(!doc.get_uint64_at("sizes", 3, "n", big));
+
+  char text[16];
+  assert(doc.get_string_element("names", 0, text, sizeof(text)));
+  assert(std::strcmp(text, "alpha") == 0);
+  assert(doc.get_string_element("names", 1, text, sizeof(text)));
+  assert(std::strcmp(text, "beta") == 0);
+  assert(!doc.get_string_element("names", 2, text, sizeof(text)));
+  assert(!doc.get_string_element("names", -1, text, sizeof(text)));
+  assert(!doc.get_string_element("empty", 0, text, sizeof(text)));
+  assert(!doc.get_string_element("missing", 0, text, sizeof(text)));
+  assert(!doc.get_string_element("items", 0, text, sizeof(text)));
+  assert(!doc.get_string_element("names", 0, text, 0));
+
+  char tiny[3];
+  assert(!doc.get_string_element("names", 0, tiny, sizeof(tiny)));
+
+  assert(doc.get_string_element_at("items", 0, "names", 0, text, sizeof(text)));
+  assert(std::strcmp(text, "/docker-name") == 0);
+  assert(doc.get_string_element_at("items", 0, "names", 1, text, sizeof(text)));
+  assert(std::strcmp(text, "second") == 0);
+  assert(!doc.get_string_element_at("items", 0, "names", 2, text, sizeof(text)));
+  assert(!doc.get_string_element_at("items", 1, "names", 0, text, sizeof(text)));
+  assert(!doc.get_string_element_at("items", 0, "missing", 0, text, sizeof(text)));
+}
+
+void test_docker() {
+  const char* containers = R"json([
+    {"Id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","Names":["/nginx"],"State":"running"},
+    {"Id":"bbbb","Names":["/db"],"State":"exited"},
+    {"Id":"cccc","Names":["/job"],"State":"paused"},
+    {"Id":"dddd","Names":["/worker"],"State":"restarting"},
+    {"Id":"eeee","Names":["/init"],"State":"created"},
+    {"Id":"ffff","Names":["/extra"],"State":"running"}
+  ])json";
+
+  tablo::DockerContainerList list;
+  assert(tablo::docker_parse_containers(containers, std::strlen(containers), list));
+  assert(list.count == 6);
+  assert(list.running == 2);
+  assert(std::strcmp(list.items[0].id,
+                     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") ==
+         0);
+  assert(std::strcmp(list.items[0].name, "nginx") == 0);
+  assert(std::strcmp(list.items[0].state, "running") == 0);
+  assert(std::strcmp(list.items[1].name, "db") == 0);
+  assert(std::strcmp(list.items[4].state, "created") == 0);
+  assert(std::strcmp(list.items[5].name, "extra") == 0);
+
+  tablo::DockerInfo info;
+  std::strcpy(info.containers[0].name, "stale");
+  info.containers[4].name[0] = 'x';
+  info.containers[4].name[1] = '\0';
+  tablo::docker_apply_containers(list, info);
+  assert(info.count == 5);
+  assert(info.running == 2);
+  assert(std::strcmp(info.containers[0].name, "nginx") == 0);
+  assert(std::strcmp(info.containers[0].state, "up") == 0);
+  assert(std::strcmp(info.containers[1].state, "down") == 0);
+  assert(std::strcmp(info.containers[2].state, "paused") == 0);
+  assert(std::strcmp(info.containers[3].state, "restart") == 0);
+  assert(std::strcmp(info.containers[4].state, "down") == 0);
+  assert(std::strcmp(info.containers[4].name, "init") == 0);
+  assert(info.available_count == 6);
+  assert(std::strcmp(info.available[5].name, "extra") == 0);
+
+  const char* selected[2] = {"extra", "nginx"};
+  tablo::docker_apply_selection(info, selected, 2);
+  assert(info.selected_count == 2);
+  assert(info.count == 2);
+  assert(std::strcmp(info.selected[0], "extra") == 0);
+  assert(std::strcmp(info.containers[0].name, "extra") == 0);
+  assert(std::strcmp(info.containers[1].name, "nginx") == 0);
+
+  const char* missing[1] = {"ghost"};
+  tablo::docker_apply_selection(info, missing, 1);
+  assert(info.selected_count == 1);
+  assert(info.count == 0);
+
+  tablo::docker_apply_selection(info, nullptr, 0);
+  assert(info.selected_count == 0);
+  assert(info.count == 5);
+  assert(std::strcmp(info.containers[0].name, "nginx") == 0);
+
+  const char* unknown_state =
+      R"json([{"Id":"abc","Names":["/svc"],"State":"removing"}])json";
+  tablo::DockerContainerList unknown;
+  assert(tablo::docker_parse_containers(unknown_state, std::strlen(unknown_state),
+                                        unknown));
+  tablo::docker_apply_containers(unknown, info);
+  assert(info.count == 1);
+  assert(std::strcmp(info.containers[0].state, "removing") == 0);
+  assert(info.containers[1].name[0] == '\0');
+  assert(info.containers[1].state[0] == '\0');
+
+  const char* no_names = R"json([{"Id":"0123456789abcdef","State":"running"}])json";
+  tablo::DockerContainerList fallback;
+  assert(tablo::docker_parse_containers(no_names, std::strlen(no_names), fallback));
+  assert(fallback.items[0].name[0] == '\0');
+  assert(std::strcmp(fallback.items[0].id, "0123456789abcdef") == 0);
+
+  const char* unsafe_id =
+      R"json([{"Id":"../../stats","Names":["/svc"],"State":"running"}])json";
+  tablo::DockerContainerList unsafe;
+  assert(tablo::docker_parse_containers(unsafe_id, std::strlen(unsafe_id),
+                                        unsafe));
+  assert(unsafe.items[0].id[0] == '\0');
+
+  const std::string long_id_json =
+      R"([{"Id":")" + std::string(70, 'a') +
+      R"(","Names":["/long"],"State":"running"}])";
+  tablo::DockerContainerList long_id;
+  assert(tablo::docker_parse_containers(long_id_json.c_str(),
+                                        long_id_json.size(), long_id));
+  assert(long_id.items[0].id[0] == '\0');
+
+  const std::string long_name_json =
+      R"([{"Id":"0123456789abcdef","Names":["/)" + std::string(40, 'n') +
+      R"("],"State":"running"}])";
+  tablo::DockerContainerList long_name;
+  assert(tablo::docker_parse_containers(long_name_json.c_str(),
+                                        long_name_json.size(), long_name));
+  assert(long_name.count == 1);
+  assert(long_name.items[0].name[0] == '\0');
+  tablo::DockerInfo long_name_info;
+  tablo::docker_apply_containers(long_name, long_name_info);
+  assert(long_name_info.count == 1);
+  assert(long_name_info.containers[0].name[0] == '\0');
+  assert(std::strcmp(long_name_info.containers[0].state, "up") == 0);
+
+  std::string many = "[";
+  for (int i = 0; i < 20; ++i) {
+    if (i != 0) {
+      many += ',';
+    }
+    many += "{\"Id\":\"id";
+    many += std::to_string(i);
+    many += "\",\"Names\":[\"/c";
+    many += std::to_string(i);
+    many += "\"],\"State\":\"";
+    many += (i % 2 == 0) ? "running" : "exited";
+    many += "\"}";
+  }
+  many += "]";
+  tablo::DockerContainerList capped;
+  assert(tablo::docker_parse_containers(many.c_str(), many.size(), capped));
+  assert(capped.count == tablo::kMaxDockerSummaries);
+  assert(capped.running == 10);
+  assert(std::strcmp(capped.items[15].name, "c15") == 0);
+
+  const char* empty = "[]";
+  tablo::DockerContainerList empty_list;
+  assert(tablo::docker_parse_containers(empty, std::strlen(empty), empty_list));
+  assert(empty_list.count == 0);
+  assert(empty_list.running == 0);
+
+  const char* not_array = R"json({"Id":"abc"})json";
+  assert(!tablo::docker_parse_containers(not_array, std::strlen(not_array), empty_list));
+  assert(!tablo::docker_parse_containers("{", 1, empty_list));
+
+  const char* info_json = R"json({"NCPU":8,"MemTotal":17179869184})json";
+  tablo::DockerSystemInfo system;
+  assert(tablo::docker_parse_info(info_json, std::strlen(info_json), system));
+  assert(system.ncpu == 8);
+  assert(system.mem_total == 17179869184ULL);
+
+  const char* info_missing = R"json({"NCPU":8})json";
+  assert(!tablo::docker_parse_info(info_missing, std::strlen(info_missing), system));
+  const char* info_fraction = R"json({"NCPU":8.5,"MemTotal":1024})json";
+  assert(!tablo::docker_parse_info(info_fraction, std::strlen(info_fraction), system));
+
+  const char* stats = R"json({
+    "cpu_stats":{"cpu_usage":{"total_usage":1000000},"system_cpu_usage":5000000,"online_cpus":8},
+    "precpu_stats":{"cpu_usage":{"total_usage":900000},"system_cpu_usage":4900000},
+    "memory_stats":{"usage":123456789}
+  })json";
+  tablo::DockerStats parsed;
+  assert(tablo::docker_parse_stats(stats, std::strlen(stats), parsed));
+  assert(parsed.cpu_total == 1000000);
+  assert(parsed.pre_cpu_total == 900000);
+  assert(parsed.system_total == 5000000);
+  assert(parsed.pre_system_total == 4900000);
+  assert(parsed.online_cpus == 8);
+  assert(parsed.mem_usage == 123456789);
+
+  const char* stats_no_pre = R"json({
+    "cpu_stats":{"cpu_usage":{"total_usage":7},"system_cpu_usage":70,"online_cpus":2},
+    "memory_stats":{"usage":99}
+  })json";
+  assert(tablo::docker_parse_stats(stats_no_pre, std::strlen(stats_no_pre), parsed));
+  assert(parsed.cpu_total == 7);
+  assert(parsed.pre_cpu_total == 0);
+  assert(parsed.pre_system_total == 0);
+  assert(parsed.mem_usage == 99);
+
+  const char* stats_memory_only = R"json({"memory_stats":{"usage":10}})json";
+  assert(!tablo::docker_parse_stats(stats_memory_only,
+                                    std::strlen(stats_memory_only), parsed));
+}
+
+void test_transmission() {
+  char request[256];
+  const char* expected_stats = R"json({"method":"session-stats"})json";
+  const size_t stats_len =
+      tablo::transmission_build_stats_request(request, sizeof(request));
+  assert(stats_len == std::strlen(expected_stats));
+  assert(std::strcmp(request, expected_stats) == 0);
+
+  const char* expected_torrents =
+      R"json({"method":"torrent-get","arguments":{"ids":"recently-active","fields":["name","status","sizeWhenDone","leftUntilDone","downloadSpeed","uploadSpeed"]}})json";
+  const size_t torrents_len =
+      tablo::transmission_build_torrent_request(request, sizeof(request));
+  assert(torrents_len == std::strlen(expected_torrents));
+  assert(std::strcmp(request, expected_torrents) == 0);
+
+  char tiny[8];
+  assert(tablo::transmission_build_stats_request(tiny, sizeof(tiny)) == 0);
+  assert(tiny[0] == '\0');
+  assert(tablo::transmission_build_torrent_request(tiny, sizeof(tiny)) == 0);
+  assert(tiny[0] == '\0');
+  assert(tablo::transmission_build_stats_request(nullptr, 0) == 0);
+
+  const char* session = R"json({
+    "result":"success",
+    "arguments":{"activeTorrentCount":2,"torrentCount":5,"downloadSpeed":123456,"uploadSpeed":7890}
+  })json";
+  tablo::TransmissionInfo transmission;
+  transmission.enabled = true;
+  std::strcpy(transmission.url, "http://192.0.2.10:9091");
+  assert(tablo::transmission_parse_session_stats(session, std::strlen(session),
+                                                 transmission));
+  assert(transmission.active == 2);
+  assert(transmission.queued == 3);
+  assert(transmission.down_bps == 123456);
+  assert(transmission.up_bps == 7890);
+  assert(transmission.enabled);
+  assert(std::strcmp(transmission.url, "http://192.0.2.10:9091") == 0);
+
+  const char* more_active = R"json({"arguments":{
+    "activeTorrentCount":7,"torrentCount":2,"downloadSpeed":0,"uploadSpeed":0
+  }})json";
+  assert(tablo::transmission_parse_session_stats(more_active,
+                                                 std::strlen(more_active),
+                                                 transmission));
+  assert(transmission.active == 7);
+  assert(transmission.queued == 0);
+
+  assert(!tablo::transmission_parse_session_stats(
+      R"json({"result":"success"})json", 20, transmission));
+  assert(!tablo::transmission_parse_session_stats("{}", 2, transmission));
+
+  const char* torrents = R"json({"arguments":{"torrents":[
+    {"name":"waiting","status":3,"sizeWhenDone":100,"leftUntilDone":50},
+    {"name":"chosen","status":4,"sizeWhenDone":1000,"leftUntilDone":400},
+    {"name":"seeding","status":6,"sizeWhenDone":200,"leftUntilDone":0},
+    {"name":"downloading-later","status":4,"sizeWhenDone":500,"leftUntilDone":500}
+  ]}})json";
+  assert(tablo::transmission_parse_torrents(torrents, std::strlen(torrents),
+                                            transmission));
+  assert(transmission.torrent_valid);
+  assert(std::strcmp(transmission.torrent_name, "chosen") == 0);
+  assert(transmission.total_bytes == 1000);
+  assert(transmission.downloaded_bytes == 600);
+  assert(transmission.progress_pct == 60);
+
+  const char* checking_only = R"json({"arguments":{"torrents":[
+    {"name":"stopped","status":0,"sizeWhenDone":10,"leftUntilDone":10},
+    {"name":"checking","status":1,"sizeWhenDone":40,"leftUntilDone":10}
+  ]}})json";
+  assert(tablo::transmission_parse_torrents(checking_only,
+                                            std::strlen(checking_only),
+                                            transmission));
+  assert(!transmission.torrent_valid);
+  assert(transmission.torrent_name[0] == '\0');
+  assert(transmission.downloaded_bytes == 0);
+  assert(transmission.progress_pct == 0);
+
+  const char* waiting_only = R"json({"arguments":{"torrents":[
+    {"name":"waiting","status":3,"sizeWhenDone":100,"leftUntilDone":50}
+  ]}})json";
+  transmission.torrent_valid = true;
+  std::strcpy(transmission.torrent_name, "stale");
+  transmission.total_bytes = 100;
+  assert(tablo::transmission_parse_torrents(waiting_only,
+                                            std::strlen(waiting_only),
+                                            transmission));
+  assert(!transmission.torrent_valid);
+  assert(transmission.torrent_name[0] == '\0');
+  assert(transmission.total_bytes == 0);
+
+  const char* first_fallback = R"json({"arguments":{"torrents":[
+    {"name":"first","status":0,"sizeWhenDone":0,"leftUntilDone":5}
+  ]}})json";
+  assert(tablo::transmission_parse_torrents(first_fallback,
+                                            std::strlen(first_fallback),
+                                            transmission));
+  assert(!transmission.torrent_valid);
+  assert(transmission.torrent_name[0] == '\0');
+  assert(transmission.total_bytes == 0);
+  assert(transmission.downloaded_bytes == 0);
+  assert(transmission.progress_pct == 0);
+
+  const char* long_name = R"json({"arguments":{"torrents":[
+    {"name":"0123456789012345678901234567890123456789012345678901234567890123456789","status":4,"sizeWhenDone":10,"leftUntilDone":0}
+  ]}})json";
+  assert(tablo::transmission_parse_torrents(long_name, std::strlen(long_name),
+                                            transmission));
+  assert(std::strlen(transmission.torrent_name) ==
+         sizeof(transmission.torrent_name) - 1);
+
+  transmission.torrent_valid = true;
+  std::strcpy(transmission.torrent_name, "stale");
+  assert(tablo::transmission_parse_torrents(
+      R"json({"arguments":{"torrents":[]}})json",
+      std::strlen(R"json({"arguments":{"torrents":[]}})json"), transmission));
+  assert(!transmission.torrent_valid);
+  assert(transmission.torrent_name[0] == '\0');
+  assert(!tablo::transmission_parse_torrents(
+      R"json({"arguments":{}})json", 16, transmission));
+  assert(!tablo::transmission_parse_torrents(
+      R"json({"result":"success"})json", 20, transmission));
+}
+
+void test_opencode() {
+  const char* json = R"json({
+    "status":"degraded",
+    "stale":false,
+    "components":{
+      "inference":"operational",
+      "go":"outage"
+    },
+    "usage":{
+      "rolling":{"remaining":75},
+      "weekly":{"remaining":40},
+      "monthly":{"remaining":0}
+    }
+  })json";
+
+  tablo::OpenCodeInfo opencode;
+  opencode.enabled = true;
+  std::strcpy(opencode.url, "http://192.0.2.20:8000/status");
+  assert(tablo::opencode_parse_status(json, std::strlen(json), opencode));
+  assert(std::strcmp(opencode.overall, "degraded") == 0);
+  assert(!opencode.stale);
+  assert(std::strcmp(opencode.components[0], "operational") == 0);
+  assert(std::strcmp(opencode.components[1], "outage") == 0);
+  assert(opencode.usage[0].valid && opencode.usage[0].remaining_pct == 75);
+  assert(opencode.usage[1].valid && opencode.usage[1].remaining_pct == 40);
+  assert(opencode.usage[2].valid && opencode.usage[2].remaining_pct == 0);
+  assert(opencode.enabled);
+  assert(std::strcmp(opencode.url, "http://192.0.2.20:8000/status") == 0);
+
+  const char* used_percent = R"json({
+    "status":"operational",
+    "usage":{
+      "rolling":{"percent":30},
+      "weekly":{"percent":100},
+      "monthly":{"percent":150}
+    }
+  })json";
+  assert(tablo::opencode_parse_status(used_percent,
+                                      std::strlen(used_percent), opencode));
+  assert(opencode.usage[0].valid && opencode.usage[0].remaining_pct == 70);
+  assert(opencode.usage[1].valid && opencode.usage[1].remaining_pct == 0);
+  assert(opencode.usage[2].valid && opencode.usage[2].remaining_pct == 0);
+
+  const char* fractional = R"json({
+    "status":"operational",
+    "usage":{
+      "rolling":{"percent":30.4},
+      "weekly":{"remaining":12.4},
+      "monthly":{"percent":-10}
+    }
+  })json";
+  assert(tablo::opencode_parse_status(fractional,
+                                      std::strlen(fractional), opencode));
+  assert(opencode.usage[0].valid && opencode.usage[0].remaining_pct == 70);
+  assert(opencode.usage[1].valid && opencode.usage[1].remaining_pct == 12);
+  assert(opencode.usage[2].valid && opencode.usage[2].remaining_pct == 100);
+
+  const char* missing = R"json({"status":"operational"})json";
+  assert(tablo::opencode_parse_status(missing, std::strlen(missing), opencode));
+  assert(std::strcmp(opencode.components[0], "unknown") == 0);
+  assert(std::strcmp(opencode.components[1], "unknown") == 0);
+  assert(!opencode.usage[0].valid);
+  assert(!opencode.usage[1].valid);
+  assert(!opencode.usage[2].valid);
+
+  const char* stale = R"json({"status":"outage","stale":true,"components":{}})json";
+  assert(tablo::opencode_parse_status(stale, std::strlen(stale), opencode));
+  assert(opencode.stale);
+  assert(std::strcmp(opencode.overall, "outage") == 0);
+
+  const char long_status[] =
+      R"json({"status":"operational","components":{"inference":"very-long-component-status"}})json";
+  assert(tablo::opencode_parse_status(long_status, std::strlen(long_status),
+                                      opencode));
+  assert(std::strcmp(opencode.components[0], "unknown") == 0);
+  assert(std::strcmp(opencode.components[1], "unknown") == 0);
+
+  const char long_overall[] =
+      R"json({"status":"under_maintenance"})json";
+  assert(tablo::opencode_parse_status(long_overall,
+                                      std::strlen(long_overall), opencode));
+  assert(std::strcmp(opencode.overall, "unknown") == 0);
+
+  assert(!tablo::opencode_parse_status("{}", 2, opencode));
+  const char bad_status[] = R"json({"status":5})json";
+  assert(!tablo::opencode_parse_status(bad_status, std::strlen(bad_status),
+                                       opencode));
+  assert(!tablo::opencode_parse_status("[]", 2, opencode));
+  assert(!tablo::opencode_parse_status("{", 1, opencode));
 }
 
 void test_miio() {
@@ -450,6 +963,8 @@ void test_settings_json() {
     "ota_manifest_url": "https://example.com/manifest.json",
     "note": "test note",
     "brightness": 42,
+    "evening_brightness": 39,
+    "night_brightness": 21,
     "night_mode": true,
     "auto_ota": false,
     "weather_enabled": false,
@@ -472,6 +987,8 @@ void test_settings_json() {
   assert(std::strcmp(out.weather_lon, "37.61") == 0);
   assert(std::strcmp(out.ping_dns, "203.0.113.53") == 0);
   assert(out.brightness == 42);
+  assert(out.evening_brightness == 39);
+  assert(out.night_brightness == 21);
   assert(out.night_mode);
   assert(!out.auto_ota);
   assert(!out.weather_enabled);
@@ -486,6 +1003,8 @@ void test_settings_json() {
   const char* example = tablo::settings_example_json();
   assert(example != nullptr);
   assert(std::strstr(example, "\"brightness\"") != nullptr);
+  assert(std::strstr(example, "\"evening_brightness\"") != nullptr);
+  assert(std::strstr(example, "\"night_brightness\"") != nullptr);
   assert(std::strstr(example, "\"purifier_enabled\"") != nullptr);
   assert(std::strstr(example, "\"purifier_token\"") != nullptr);
   assert(std::strstr(example, "\"tablo-config.example.json\"") == nullptr);
@@ -510,6 +1029,8 @@ void test_settings_json() {
                                     sizeof(error)));
   assert(std::strcmp(minimal_out.timezone, "MSK-3") == 0);
   assert(minimal_out.brightness == 80);
+  assert(minimal_out.evening_brightness == 48);
+  assert(minimal_out.night_brightness == 20);
   assert(minimal_out.auto_ota);
 
   /* Oversized values are rejected, not silently truncated. */
@@ -526,9 +1047,16 @@ void test_settings_json() {
   assert(std::strstr(error, "brightness") != nullptr);
 
   const char* bad_brightness =
-      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","brightness":5})json";
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","brightness":-1})json";
   assert(!tablo::parse_settings_json(bad_brightness, std::strlen(bad_brightness), out,
                                      error, sizeof(error)));
+
+  const char* bad_evening_brightness =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","evening_brightness":101})json";
+  assert(!tablo::parse_settings_json(bad_evening_brightness,
+                                     std::strlen(bad_evening_brightness), out,
+                                     error, sizeof(error)));
+  assert(std::strstr(error, "evening_brightness") != nullptr);
 
   const char* bad_version =
       R"json({"config_version":2,"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123"})json";
@@ -587,7 +1115,7 @@ void test_settings_json() {
   assert(std::strstr(error, "admin_user") != nullptr);
 
   assert(!tablo::parse_settings_json("{}", 2, out, error, sizeof(error)));
-  assert(std::strstr(error, "wifi_ssid") != nullptr);
+  assert(std::strstr(error, "Пустой конфиг") != nullptr);
   assert(!tablo::parse_settings_json("", 0, out, error, sizeof(error)));
 
   const char* purifier =
@@ -616,6 +1144,167 @@ void test_settings_json() {
                                      std::strlen(enabled_without_token), out,
                                      error, sizeof(error)));
   assert(std::strstr(error, "Очиститель") != nullptr);
+
+  assert(std::strstr(example, "\"rotation_interval_s\"") != nullptr);
+  assert(std::strstr(example, "\"docker_url\"") != nullptr);
+  assert(std::strstr(example, "\"transmission_url\"") != nullptr);
+  assert(std::strstr(example, "\"opencode_url\"") != nullptr);
+
+  const char* services =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","rotation_enabled":true,"rotation_interval_s":15,"purifier_interval_s":600,"docker_enabled":true,"docker_url":"http://192.0.2.10:2375","docker_token":"docker-token","docker_interval_s":60,"transmission_enabled":true,"transmission_url":"http://192.0.2.11:9091/transmission/rpc","transmission_user":"user","transmission_password":"pass","transmission_interval_s":15,"opencode_enabled":true,"opencode_url":"http://192.0.2.13:8099/status","opencode_token":"opencode-token","opencode_interval_s":60})json";
+  assert(tablo::parse_settings_json(services, std::strlen(services), out, error,
+                                    sizeof(error)));
+  assert(out.rotation_enabled);
+  assert(out.rotation_interval_s == 15);
+  assert(out.purifier_interval_s == 600);
+  assert(out.docker_enabled);
+  assert(std::strcmp(out.docker_url, "http://192.0.2.10:2375") == 0);
+  assert(std::strcmp(out.docker_token, "docker-token") == 0);
+  assert(out.transmission_enabled);
+  assert(std::strcmp(out.transmission_user, "user") == 0);
+  assert(std::strcmp(out.transmission_password, "pass") == 0);
+  assert(out.opencode_enabled);
+  assert(std::strcmp(out.opencode_token, "opencode-token") == 0);
+
+  const char* bad_docker_url =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_enabled":true,"docker_url":"192.0.2.10:2375"})json";
+  assert(!tablo::parse_settings_json(bad_docker_url,
+                                     std::strlen(bad_docker_url), out, error,
+                                     sizeof(error)));
+  assert(std::strstr(error, "docker_url") != nullptr);
+
+  const char* enabled_without_url =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","opencode_enabled":true})json";
+  assert(!tablo::parse_settings_json(enabled_without_url,
+                                     std::strlen(enabled_without_url), out,
+                                     error, sizeof(error)));
+  assert(std::strstr(error, "OpenCode") != nullptr);
+
+  const char* bad_rotation =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","rotation_interval_s":301})json";
+  assert(!tablo::parse_settings_json(bad_rotation,
+                                     std::strlen(bad_rotation), out, error,
+                                     sizeof(error)));
+  assert(std::strstr(error, "rotation_interval_s") != nullptr);
+
+  const char* userinfo_url =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_url":"http://user:pass@192.0.2.10:2375"})json";
+  assert(!tablo::parse_settings_json(userinfo_url, std::strlen(userinfo_url),
+                                     out, error, sizeof(error)));
+  assert(std::strstr(error, "docker_url") != nullptr);
+
+  assert(!tablo::settings_valid_url("http://"));
+  assert(!tablo::settings_valid_url("https:///path"));
+  assert(!tablo::settings_valid_url("http://:2375"));
+  assert(!tablo::settings_valid_url("http://@"));
+  assert(!tablo::settings_valid_url("http://user@"));
+  assert(!tablo::settings_valid_url("http://user@:2375"));
+  assert(tablo::settings_valid_url("http://192.0.2.10:2375"));
+  assert(tablo::settings_valid_url("https://example.com/path"));
+  assert(!tablo::settings_valid_url("http://user:pass@192.0.2.10:2375"));
+
+  char safe_url[96] = {};
+  tablo::redact_url_for_display("http://user:pass@192.0.2.10:2375/path",
+                                safe_url, sizeof(safe_url));
+  assert(std::strcmp(safe_url, "http://***@192.0.2.10:2375/path") == 0);
+  tablo::redact_url_for_display("http://192.0.2.10:2375/path", safe_url,
+                                sizeof(safe_url));
+  assert(std::strcmp(safe_url, "http://192.0.2.10:2375/path") == 0);
+  tablo::redact_url_for_display("http://host/path?x=@", safe_url,
+                                sizeof(safe_url));
+  assert(std::strcmp(safe_url, "http://host/path?x=@") == 0);
+  tablo::redact_url_for_display(
+      "http://host/path?token=secret&x=1&password=p", safe_url,
+      sizeof(safe_url));
+  assert(std::strcmp(safe_url,
+                     "http://host/path?token=***&x=1&password=***") == 0);
+  tablo::redact_url_for_display(
+      "http://host/path?%74oken=secret&api%5Fkey=k", safe_url,
+      sizeof(safe_url));
+  assert(std::strcmp(safe_url,
+                     "http://host/path?%74oken=***&api%5Fkey=***") == 0);
+  char tiny[4] = {};
+  tablo::redact_url_for_display("http://user:pass@host", tiny, sizeof(tiny));
+  assert(std::strcmp(tiny, "***") == 0);
+
+  Settings current;
+  std::strcpy(current.purifier_token,
+              "0123456789abcdef0123456789abcdef");
+  std::strcpy(current.docker_token, "docker-token");
+  std::strcpy(current.transmission_password, "transmission-pass");
+  std::strcpy(current.opencode_token, "opencode-token");
+
+  const char* keep_secret =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","purifier_enabled":true,"purifier_ip":"192.0.2.50","purifier_token":"","docker_enabled":true,"docker_url":"http://192.0.2.10:2375","docker_token":""})json";
+  Settings merged;
+  assert(tablo::parse_settings_json(keep_secret, std::strlen(keep_secret),
+                                    merged, error, sizeof(error), &current));
+  assert(std::strcmp(merged.purifier_token,
+                     "0123456789abcdef0123456789abcdef") == 0);
+  assert(std::strcmp(merged.docker_token, "docker-token") == 0);
+
+  const char* absent_secret =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123"})json";
+  Settings absent;
+  assert(tablo::parse_settings_json(absent_secret, std::strlen(absent_secret),
+                                    absent, error, sizeof(error), &current));
+  assert(absent.purifier_token[0] == '\0');
+  assert(absent.docker_token[0] == '\0');
+  assert(absent.transmission_password[0] == '\0');
+  assert(absent.opencode_token[0] == '\0');
+
+  const char* selected_containers =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"nginx, extra"})json";
+  Settings selected_out;
+  assert(tablo::parse_settings_json(selected_containers,
+                                    std::strlen(selected_containers),
+                                    selected_out, error, sizeof(error)));
+  assert(selected_out.docker_selected_count == 2);
+  assert(std::strcmp(selected_out.docker_selected[0], "nginx") == 0);
+  assert(std::strcmp(selected_out.docker_selected[1], "extra") == 0);
+
+  const char* duplicate_selection =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,a,b"})json";
+  Settings duplicate_out;
+  assert(tablo::parse_settings_json(duplicate_selection,
+                                    std::strlen(duplicate_selection),
+                                    duplicate_out, error, sizeof(error)));
+  assert(duplicate_out.docker_selected_count == 2);
+  assert(std::strcmp(duplicate_out.docker_selected[0], "a") == 0);
+  assert(std::strcmp(duplicate_out.docker_selected[1], "b") == 0);
+
+  const char* full_with_duplicate =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,a"})json";
+  Settings full_out;
+  assert(tablo::parse_settings_json(full_with_duplicate,
+                                    std::strlen(full_with_duplicate),
+                                    full_out, error, sizeof(error)));
+  assert(full_out.docker_selected_count == 5);
+  char selected_text[64] = {};
+  tablo::format_docker_selection(selected_out, selected_text,
+                                 sizeof(selected_text));
+  assert(std::strcmp(selected_text, "nginx, extra") == 0);
+
+  const char* too_many_containers =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,f"})json";
+  assert(!tablo::parse_settings_json(too_many_containers,
+                                     std::strlen(too_many_containers),
+                                     selected_out, error, sizeof(error)));
+  assert(std::strstr(error, "docker_selected") != nullptr);
+
+  Settings long_selection;
+  long_selection.docker_selected_count = 5;
+  for (int i = 0; i < 5; ++i) {
+    std::memset(long_selection.docker_selected[i], 'a' + i, 31);
+    long_selection.docker_selected[i][31] = '\0';
+  }
+  char long_text[192] = {};
+  tablo::format_docker_selection(long_selection, long_text,
+                                 sizeof(long_text));
+  Settings long_roundtrip;
+  assert(tablo::parse_docker_selection(long_text, long_roundtrip, error,
+                                       sizeof(error)));
+  assert(long_roundtrip.docker_selected_count == 5);
 }
 
 void test_schedule() {
@@ -671,8 +1360,31 @@ void test_schedule() {
   assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Day) == 80);
   assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Evening) == 48);
   assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Night) == 20);
-  assert(tablo::brightness_for_mode(10, tablo::DisplayMode::Evening) == 10);
-  assert(tablo::brightness_for_mode(10, tablo::DisplayMode::Night) == 5);
+  assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Evening, 55, 22) ==
+         55);
+  assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Night, 55, 22) ==
+         22);
+  assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Evening, 5, 22) ==
+         5);
+  assert(tablo::brightness_for_mode(80, tablo::DisplayMode::Night, 55, 0) ==
+         0);
+  assert(tablo::brightness_for_mode(10, tablo::DisplayMode::Day) == 10);
+  assert(tablo::brightness_for_mode(0, tablo::DisplayMode::Day) == 0);
+
+  assert(tablo::clamp_brightness_percent(0) == 0);
+  assert(tablo::clamp_brightness_percent(13) == 13);
+  assert(tablo::clamp_brightness_percent(100) == 100);
+  assert(tablo::clamp_brightness_percent(101) == 100);
+
+  assert(tablo::brightness_to_duty_percent(0) == 0);
+  assert(tablo::brightness_to_duty_percent(1) == 14);
+  assert(tablo::brightness_to_duty_percent(100) == 100);
+  assert(tablo::brightness_to_duty_percent(50) == 57);
+  assert(tablo::duty_to_brightness_percent(0) == 0);
+  assert(tablo::duty_to_brightness_percent(13) == 0);
+  assert(tablo::duty_to_brightness_percent(14) == 1);
+  assert(tablo::duty_to_brightness_percent(80) == 77);
+  assert(tablo::duty_to_brightness_percent(100) == 100);
 }
 
 void test_settings_hash_and_setup() {
@@ -689,6 +1401,8 @@ void test_settings_hash_and_setup() {
   assert(tablo::settings_need_setup(settings));
   std::strcpy(settings.admin_user, "admin");
   std::strcpy(settings.admin_password, "change-me");
+  assert(tablo::settings_need_setup(settings));
+  std::strcpy(settings.admin_password, "short");
   assert(tablo::settings_need_setup(settings));
   std::strcpy(settings.admin_password, "strong-pass-123");
   assert(!tablo::settings_need_setup(settings));
@@ -709,17 +1423,70 @@ void test_date_format() {
   assert(std::strcmp(out, "26.11.2026") == 0);
 }
 
+void test_settings_sanitize() {
+  Settings settings;
+  std::memset(settings.docker_selected[0], 'x',
+              sizeof(settings.docker_selected[0]));
+  std::memset(settings.wifi_ssid, 'x', sizeof(settings.wifi_ssid));
+  std::memset(settings.admin_user, 'x', sizeof(settings.admin_user));
+  std::strcpy(settings.admin_user, "ad:min");
+  std::memset(settings.docker_url, 'x', sizeof(settings.docker_url));
+  std::memset(settings.opencode_token, 'x', sizeof(settings.opencode_token));
+  settings.docker_selected_count = 255;
+  settings.rotation_interval_s = 1;
+  settings.purifier_interval_s = 9999;
+  settings.docker_interval_s = 0;
+  settings.transmission_interval_s = 60000;
+  settings.opencode_interval_s = 1;
+  settings.brightness = 200;
+  settings.date_format = static_cast<tablo::DateFormat>(99);
+  settings.schedule.night_min = 5000;
+
+  assert(tablo::settings_sanitize(settings));
+  assert(settings.docker_selected_count == 5);
+  assert_terminated(settings.docker_selected[0]);
+  assert_terminated(settings.wifi_ssid);
+  assert_terminated(settings.admin_user);
+  assert(settings.admin_user[0] == '\0');
+  assert_terminated(settings.docker_url);
+  assert_terminated(settings.opencode_token);
+  assert(settings.rotation_interval_s == 10);
+  assert(settings.purifier_interval_s == 3600);
+  assert(settings.docker_interval_s == 30);
+  assert(settings.transmission_interval_s == 600);
+  assert(settings.opencode_interval_s == 30);
+  assert(settings.brightness == 100);
+  assert(settings.date_format == tablo::DateFormat::DayMonthWeekday);
+  assert(!settings.schedule.enabled);
+  assert(tablo::night_schedule_valid(settings.schedule));
+
+  Settings clean;
+  assert(!tablo::settings_sanitize(clean));
+
+  Settings bad_bool;
+  auto* raw = reinterpret_cast<unsigned char*>(&bad_bool.night_mode);
+  *raw = 2;
+  assert(!tablo::settings_bool_fields_valid(bad_bool));
+  Settings valid_bool;
+  assert(tablo::settings_bool_fields_valid(valid_bool));
+}
+
 int main() {
   test_json_paths();
   test_json_exact_lengths();
+  test_json_uint64_and_elements();
   test_manifest();
   test_version_compare();
   test_weather();
   test_air();
+  test_docker();
+  test_transmission();
+  test_opencode();
   test_state_store();
   test_miio();
   test_settings();
   test_settings_json();
+  test_settings_sanitize();
   test_schedule();
   test_date_format();
   test_settings_hash_and_setup();

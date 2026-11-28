@@ -37,6 +37,38 @@ struct Settings {
   bool purifier_enabled = false;
   char purifier_ip[16] = "";
   char purifier_token[33] = "";
+
+  /* Home-screen behaviour and external data sources (settings blob v4). */
+  bool rotation_enabled = true;
+  uint16_t rotation_interval_s = 30;
+  uint16_t purifier_interval_s = 300;
+
+  bool docker_enabled = false;
+  char docker_url[128] = "";
+  char docker_token[64] = "";
+  uint16_t docker_interval_s = 60;
+
+  bool transmission_enabled = false;
+  char transmission_url[128] = "";
+  char transmission_user[32] = "";
+  char transmission_password[64] = "";
+  uint16_t transmission_interval_s = 15;
+
+  bool opencode_enabled = false;
+  char opencode_url[128] = "";
+  char opencode_token[64] = "";
+  uint16_t opencode_interval_s = 60;
+
+  /* Docker dashboard selection. */
+  uint8_t docker_selected_count = 0;
+  char docker_selected[5][32] = {};
+
+  /* Per-mode backlight percentages (0..100 logical scale). */
+  uint8_t evening_brightness = 48;
+  uint8_t night_brightness = 20;
+
+  /* Internal migration marker: 2 means brightness uses the 0..100 scale. */
+  uint8_t brightness_scale = 2;
 };
 
 /** Defaults built from include/secrets.h when present, otherwise placeholders. */

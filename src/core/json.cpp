@@ -1,6 +1,7 @@
 #include "json.h"
 
 #include <cerrno>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -197,11 +198,10 @@ struct JsonDoc::Impl {
     return -1;
   }
 
-  int array_element(const char* array_path, int index, const char* field) const {
+  int array_element_index(int array_index, int index) const {
     if (index < 0) {
       return -1;
     }
-    const int array_index = resolve(array_path);
     const jsmntok_t* array = token(array_index);
     if (array == nullptr || array->type != JSMN_ARRAY || index >= array->size) {
       return -1;
@@ -217,8 +217,12 @@ struct JsonDoc::Impl {
     if (token(element) == nullptr) {
       return -1;
     }
+    return element;
+  }
 
-    if (field == nullptr) {
+  int array_element(const char* array_path, int index, const char* field) const {
+    const int element = array_element_index(resolve(array_path), index);
+    if (element < 0 || field == nullptr) {
       return element;
     }
     return find_key(element, field, std::strlen(field));
@@ -339,7 +343,10 @@ struct JsonDoc::Impl {
     }
 
     if (out != nullptr) {
-      out[decoded < cap ? decoded : cap - 1] = '\0';
+      if (decoded >= cap) {
+        return false;
+      }
+      out[decoded] = '\0';
     }
     return true;
   }
@@ -407,15 +414,17 @@ struct JsonDoc::Impl {
 
     errno = 0;
     char* parse_end = nullptr;
-    const double value = std::strtod(buffer, &parse_end);
+    const long double value = std::strtold(buffer, &parse_end);
     if (errno == ERANGE || parse_end == buffer || *parse_end != '\0' ||
         !std::isfinite(value)) {
       return false;
     }
 
-    const double rounded = std::round(value);
-    if (rounded < static_cast<double>(std::numeric_limits<long>::min()) ||
-        rounded > static_cast<double>(std::numeric_limits<long>::max())) {
+    const long double rounded = std::round(value);
+    if (rounded <
+            static_cast<long double>(std::numeric_limits<long>::min()) ||
+        rounded >
+            static_cast<long double>(std::numeric_limits<long>::max())) {
       return false;
     }
     out = static_cast<long>(rounded);
@@ -446,6 +455,32 @@ struct JsonDoc::Impl {
       return false;
     }
     out = static_cast<uint32_t>(value);
+    return true;
+  }
+
+  bool read_uint64(const jsmntok_t& tok, uint64_t& out) const {
+    if (tok.type != JSMN_PRIMITIVE) {
+      return false;
+    }
+    const int token_length = tok.end - tok.start;
+    if (token_length <= 0) {
+      return false;
+    }
+
+    uint64_t value = 0;
+    for (int i = 0; i < token_length; ++i) {
+      const char c = text[tok.start + i];
+      if (c < '0' || c > '9') {
+        return false;
+      }
+      const uint64_t digit = static_cast<uint64_t>(c - '0');
+      if (value >
+          (std::numeric_limits<uint64_t>::max() - digit) / static_cast<uint64_t>(10)) {
+        return false;
+      }
+      value = value * static_cast<uint64_t>(10) + digit;
+    }
+    out = value;
     return true;
   }
 
@@ -505,6 +540,29 @@ bool JsonDoc::parse(const char* json, size_t len) {
   }
 
   if (result <= 0) {
+    return false;
+  }
+
+  // jsmn accepts multiple top-level values. Require exactly one root that
+  // spans the whole non-whitespace input.
+  size_t first = 0;
+  while (first < len &&
+         std::isspace(static_cast<unsigned char>(json[first])) != 0) {
+    ++first;
+  }
+  size_t last = len;
+  while (last > first &&
+         std::isspace(static_cast<unsigned char>(json[last - 1])) != 0) {
+    --last;
+  }
+  int root_start = impl_->tokens[0].start;
+  int root_end = impl_->tokens[0].end;
+  if (impl_->tokens[0].type == JSMN_STRING) {
+    --root_start;  // jsmn excludes the surrounding quotes
+    ++root_end;
+  }
+  if (first >= last || root_start != static_cast<int>(first) ||
+      root_end != static_cast<int>(last)) {
     return false;
   }
 
@@ -570,6 +628,14 @@ bool JsonDoc::get_uint(const char* path, uint32_t& out) const {
   return tok != nullptr && impl_->read_uint(*tok, out);
 }
 
+bool JsonDoc::get_uint64(const char* path, uint64_t& out) const {
+  if (impl_ == nullptr || !impl_->ok) {
+    return false;
+  }
+  const jsmntok_t* tok = impl_->token(impl_->resolve(path));
+  return tok != nullptr && impl_->read_uint64(*tok, out);
+}
+
 bool JsonDoc::get_bool(const char* path, bool& out) const {
   if (impl_ == nullptr || !impl_->ok) {
     return false;
@@ -598,6 +664,27 @@ bool JsonDoc::get_string_at(const char* array_path, int index, const char* field
   return tok != nullptr && impl_->read_string(*tok, out, cap);
 }
 
+bool JsonDoc::get_string_element(const char* array_path, int index, char* out,
+                                 size_t cap) const {
+  if (impl_ == nullptr || !impl_->ok) {
+    return false;
+  }
+  const jsmntok_t* tok = impl_->token(impl_->array_element(array_path, index, nullptr));
+  return tok != nullptr && impl_->read_string(*tok, out, cap);
+}
+
+bool JsonDoc::get_string_element_at(const char* array_path, int index,
+                                    const char* field, int element_index,
+                                    char* out, size_t cap) const {
+  if (impl_ == nullptr || !impl_->ok) {
+    return false;
+  }
+  const int field_index = impl_->array_element(array_path, index, field);
+  const jsmntok_t* tok =
+      impl_->token(impl_->array_element_index(field_index, element_index));
+  return tok != nullptr && impl_->read_string(*tok, out, cap);
+}
+
 bool JsonDoc::get_int_at(const char* array_path, int index, const char* field,
                          long& out) const {
   if (impl_ == nullptr || !impl_->ok) {
@@ -605,6 +692,15 @@ bool JsonDoc::get_int_at(const char* array_path, int index, const char* field,
   }
   const jsmntok_t* tok = impl_->token(impl_->array_element(array_path, index, field));
   return tok != nullptr && impl_->read_long(*tok, out);
+}
+
+bool JsonDoc::get_uint64_at(const char* array_path, int index, const char* field,
+                            uint64_t& out) const {
+  if (impl_ == nullptr || !impl_->ok) {
+    return false;
+  }
+  const jsmntok_t* tok = impl_->token(impl_->array_element(array_path, index, field));
+  return tok != nullptr && impl_->read_uint64(*tok, out);
 }
 
 bool JsonDoc::get_bool_at(const char* array_path, int index, const char* field,

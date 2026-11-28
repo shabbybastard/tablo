@@ -9,6 +9,9 @@ TARGET := $(BUILD_DIR)/test_core
 SOURCES := \
 	../../src/core/json.cpp \
 	../../src/core/parsers.cpp \
+	../../src/core/docker.cpp \
+	../../src/core/transmission.cpp \
+	../../src/core/opencode_status.cpp \
 	../../src/core/state_store.cpp \
 	../../src/core/miio.cpp \
 	../../src/core/settings_defaults.cpp \
@@ -21,7 +24,9 @@ SOURCES := \
 HEADERS := \
 	../../src/core/app_state.h \
 	../../src/core/date_format.h \
+	../../src/core/docker.h \
 	../../src/core/json.h \
+	../../src/core/opencode_status.h \
 	../../src/core/parsers.h \
 	../../src/core/miio.h \
 	../../src/core/schedule.h \
@@ -29,6 +34,7 @@ HEADERS := \
 	../../src/core/settings_json.h \
 	../../src/core/settings_validate.h \
 	../../src/core/state_store.h \
+	../../src/core/transmission.h \
 	../../src/core/version.h
 
 .PHONY: run clean

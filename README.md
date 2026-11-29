@@ -245,14 +245,15 @@ Secure Boot/подписи OTA) — в [docs/SECURITY.md](docs/SECURITY.md).
 если релиз был удалён, он будет создан заново на существующем теге.
 
 Workflow запускается только при изменениях `VERSION`, `src/`, `include/`,
-`cmake/`, `scripts/`, `platformio.ini`, `partitions.csv` или самого workflow,
-поэтому правки документации не трогают OTA-канал.
+`cmake/`, `scripts/`, `tests/`, `Makefile`, `platformio.ini`,
+`partitions.csv` или самого workflow, поэтому правки документации не трогают
+OTA-канал.
 
 Манифест:
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "sha256": "…",
   "bin_url": "https://shabbybastard.github.io/tablo/firmware.bin",
   "size": 1234567,
@@ -403,7 +404,7 @@ OpenCode 1 мин. Подробные контракты — в
 
 ## Версионирование
 
-- `VERSION` — единственный источник версии (сейчас `1.1.0`).
+- `VERSION` — единственный источник версии (сейчас `1.1.1`).
 - Локальная сборка и CI читают `VERSION`; `FW_VERSION` можно переопределить
   вручную, но в CI версия всегда совпадает с `VERSION`.
 - GitHub Release и тег `v<версия>` создаёт CI из `VERSION`.

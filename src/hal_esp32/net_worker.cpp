@@ -129,8 +129,11 @@ NetWorker::NetWorker(NvsSettings& settings, WifiManager& wifi)
 
 void NetWorker::begin() {
   web_.begin(false);
+  // TLS (mbedTLS certificate verification) plus weather/OTA/client bodies
+  // needs more headroom than the old 16 KB stack; 16 KB overflowed during the
+  // first HTTPS weather request and tripped the net-task stack canary.
   const BaseType_t created =
-      xTaskCreatePinnedToCore(task_entry, "net", 16384, this, 1, nullptr, 0);
+      xTaskCreatePinnedToCore(task_entry, "net", 32768, this, 1, nullptr, 0);
   if (created != pdPASS) {
     LOGE("net: worker task creation failed");
     return;

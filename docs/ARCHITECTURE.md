@@ -180,8 +180,8 @@ NVS-blob (`SettingsBlob`, версия 4; v1–v3 мигрируют) вмест
 - LVGL heap: 256 КБ, выделяется из PSRAM;
 - LVGL draw buffer: 480×24×2 ≈ 23 КБ internal DMA;
 - кэш теней LVGL: 64×64 ≈ 4 КБ;
-- net task stack 16 КБ, render 16 КБ (выросший AppState + LVGL), Arduino
-  loop 16 КБ.
+- net task stack 32 КБ (TLS/mbedTLS verification), render 16 КБ
+  (выросший AppState + LVGL), Arduino loop 16 КБ.
 
 При OOM сначала уменьшать `LV_MEM_SIZE`/draw buffer, не отключать bounce.
 

@@ -235,7 +235,7 @@ struct AppState {
 };
 
 constexpr size_t kPingGateway = 0;
-constexpr size_t kPingWg = 1;
+constexpr size_t kPingVps = 1;
 constexpr size_t kPingDns = 2;
 
 }  // namespace tablo

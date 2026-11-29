@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/opencode_status.h"
 #include "theme.h"
 #include "widgets.h"
 
@@ -194,8 +195,8 @@ void dashboard_network_create(DashboardNetwork& d, lv_event_cb_t version_cb,
 
   make_divider(net_card, 14, 94, 194);
 
-  const char* const labels[3] = {"GW", "WG", "DNS"};
-  lv_obj_t** values[3] = {&d.net_gw, &d.net_wg, &d.net_dns};
+  const char* const labels[3] = {"GW", "VPS", "DNS"};
+  lv_obj_t** values[3] = {&d.net_gw, &d.net_vps, &d.net_dns};
   for (int i = 0; i < 3; ++i) {
     const int32_t y = 104 + i * 28;
     lv_obj_t* caption = make_label(net_card, labels[i], &theme().muted14);
@@ -208,7 +209,7 @@ void dashboard_network_create(DashboardNetwork& d, lv_event_cb_t version_cb,
   }
 
   /* ------------------------------------------------------------- docker */
-  lv_obj_t* docker_card = make_card(scr, kCardX2, kCardY1, kCardW, kCardH);
+  lv_obj_t* docker_card = make_card(scr, kCardX2, kCardY2, kCardW, kCardH);
 
   lv_obj_t* docker_caption = make_caption(docker_card, "DOCKER");
   lv_obj_set_pos(docker_caption, 14, 10);
@@ -277,7 +278,7 @@ void dashboard_network_create(DashboardNetwork& d, lv_event_cb_t version_cb,
   set_long_label(d.tx_progress, 194, 18, LV_LABEL_LONG_MODE_DOTS);
 
   /* ----------------------------------------------------------- opencode */
-  lv_obj_t* opencode_card = make_card(scr, kCardX2, kCardY2, kCardW, kCardH);
+  lv_obj_t* opencode_card = make_card(scr, kCardX2, kCardY1, kCardW, kCardH);
 
   lv_obj_t* opencode_caption = make_caption(opencode_card, "OPENCODE");
   lv_obj_set_pos(opencode_caption, 14, 10);
@@ -343,7 +344,7 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
 
   /* ---------------------------------------------------------------- net */
   const PingInfo& gw = state.pings[kPingGateway];
-  const PingInfo& wg = state.pings[kPingWg];
+  const PingInfo& vps = state.pings[kPingVps];
   const PingInfo& dns = state.pings[kPingDns];
   const bool dns_ok = dns.online || !dns.configured;
   const bool online = state.wifi_connected && dns_ok;
@@ -355,8 +356,8 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
   format_ping(gw, buffer, sizeof(buffer));
   set_label_text(d.net_gw, buffer);
 
-  format_ping(wg, buffer, sizeof(buffer));
-  set_label_text(d.net_wg, buffer);
+  format_ping(vps, buffer, sizeof(buffer));
+  set_label_text(d.net_vps, buffer);
 
   format_ping(dns, buffer, sizeof(buffer));
   set_label_text(d.net_dns, buffer);
@@ -521,15 +522,14 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
     const OpenCodeUsageMeter& meter = opencode.usage[i];
     const bool show = opencode_valid && meter.valid;
     const uint8_t remaining = show ? meter.remaining_pct : 0;
+    const uint8_t used = show ? opencode_used_percent(remaining) : 0;
     const lv_color_t color = show ? usage_color(remaining) : p.muted;
-    set_bar_value_if_changed(row.bar, remaining);
-    set_bg_color_if_changed(row.bar,
-                            show && remaining == 100 ? p.red : p.panel_alt,
-                            LV_PART_MAIN);
+    set_bar_value_if_changed(row.bar, used);
+    set_bg_color_if_changed(row.bar, p.panel_alt, LV_PART_MAIN);
     set_bg_color_if_changed(row.bar, color, LV_PART_INDICATOR);
     if (show) {
       std::snprintf(buffer, sizeof(buffer), "%u%%",
-                    static_cast<unsigned>(remaining));
+                    static_cast<unsigned>(used));
       set_label_text(row.pct, buffer);
       set_text_color_if_changed(row.pct, color);
     } else {

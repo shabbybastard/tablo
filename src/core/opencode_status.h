@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 #include "core/app_state.h"
 
@@ -30,5 +31,11 @@ namespace tablo {
  * incident history.
  */
 bool opencode_parse_status(const char* json, size_t len, OpenCodeInfo& out);
+
+/**
+ * Displayed usage for a remaining allowance meter: 25% remaining => 75 used.
+ * Colors intentionally keep using the remaining percentage.
+ */
+uint8_t opencode_used_percent(uint8_t remaining_pct);
 
 }  // namespace tablo

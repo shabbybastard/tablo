@@ -173,8 +173,8 @@ int main() {
         "weather updated_uptime_s from mock");
   check(state.wifi_connected && std::strcmp(state.ip, "192.0.2.42") == 0,
         "wifi/ip from mock");
-  check(std::strcmp(state.pings[tablo::kPingWg].label, "WG") == 0,
-        "WG ping label from mock");
+  check(std::strcmp(state.pings[tablo::kPingVps].label, "VPS") == 0,
+        "VPS ping label from mock");
   check(state.external.valid && state.external.pm25 == 8,
         "purifier data from mock");
   check(state.docker.valid && state.docker.count == 5 &&

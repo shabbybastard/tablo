@@ -108,4 +108,9 @@ bool opencode_parse_status(const char* json, size_t len, OpenCodeInfo& out) {
   return true;
 }
 
+uint8_t opencode_used_percent(uint8_t remaining_pct) {
+  if (remaining_pct > 100U) remaining_pct = 100U;
+  return static_cast<uint8_t>(100U - remaining_pct);
+}
+
 }  // namespace tablo

@@ -842,6 +842,11 @@ void test_opencode() {
                                        opencode));
   assert(!tablo::opencode_parse_status("[]", 2, opencode));
   assert(!tablo::opencode_parse_status("{", 1, opencode));
+
+  assert(tablo::opencode_used_percent(25) == 75);
+  assert(tablo::opencode_used_percent(100) == 0);
+  assert(tablo::opencode_used_percent(0) == 100);
+  assert(tablo::opencode_used_percent(200) == 0);
 }
 
 void test_miio() {

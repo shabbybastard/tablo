@@ -104,7 +104,7 @@
   },
   "pings": [
     { "label": "GW", "configured": true, "online": true, "ms": 1 },
-    { "label": "WG", "configured": true, "online": true, "ms": 12 },
+    { "label": "VPS", "configured": true, "online": true, "ms": 12 },
     { "label": "DNS", "configured": true, "online": true, "ms": 8 }
   ],
   "ota": {

@@ -19,7 +19,10 @@ class WebServerService {
   bool same_origin_request();
   void send_auth_required();
   void fail_upload(const char* reason);
-  String config_page(const String& message = "") const;
+  void apply_config_form(Settings& s);
+  String config_page(const String& message = "",
+                     const Settings* values = nullptr,
+                     const char* focus_id = nullptr);
   String update_page(const String& message = "") const;
   void handle_root();
   void handle_config_get();

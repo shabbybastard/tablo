@@ -23,7 +23,7 @@ struct DashboardNetwork {
   lv_obj_t* net_dot = nullptr;
   lv_obj_t* net_state = nullptr;
   lv_obj_t* net_gw = nullptr;
-  lv_obj_t* net_wg = nullptr;
+  lv_obj_t* net_vps = nullptr;
   lv_obj_t* net_dns = nullptr;
 
   lv_obj_t* docker_dot = nullptr;

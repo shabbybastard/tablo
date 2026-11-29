@@ -768,7 +768,7 @@ void MockProvider::applyFallback() {
 
   const PingInfo ping_defaults[kMaxPingTargets] = {
       {"GW", true, true, 1},
-      {"WG", true, true, 12},
+      {"VPS", true, true, 12},
       {"DNS", true, true, 8},
   };
   for (size_t i = 0; i < kMaxPingTargets; ++i) state_.pings[i] = ping_defaults[i];

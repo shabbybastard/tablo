@@ -136,6 +136,56 @@ void field(String& html, const char* label, const char* name, const char* value,
   html += "></label>";
 }
 
+bool valid_focus_id(const char* id) {
+  static const char* const ids[] = {
+      "display", "schedule", "network", "weather", "purifier",
+      "docker",  "transmission", "opencode", "icmp", "ota",
+  };
+  if (id == nullptr || id[0] == '\0') return false;
+  for (const char* known : ids) {
+    if (std::strcmp(id, known) == 0) return true;
+  }
+  return false;
+}
+
+void section_start(String& html, const char* id, const char* title,
+                   const String& summary, const char* focus_id,
+                   const String& message, bool open_by_default = false) {
+  const bool focused =
+      valid_focus_id(focus_id) && std::strcmp(focus_id, id) == 0;
+  html += "<details id=\"";
+  html += id;
+  html += "\" class=card";
+  if (open_by_default || focused) html += " open";
+  html += "><summary><span>";
+  html += title;
+  html += "</span><small>";
+  html += esc(summary);
+  html += "</small></summary><div class=body>";
+  if (focused && message.length() != 0) {
+    html += "<p class=err>" + esc(message) + "</p>";
+  }
+}
+
+const char* focus_for_validation_error(const char* error) {
+  if (error == nullptr) return nullptr;
+  if (std::strncmp(error, "rotation", 8) == 0) return "display";
+  if (std::strncmp(error, "purifier", 8) == 0) return "purifier";
+  if (std::strncmp(error, "docker", 6) == 0 ||
+      std::strncmp(error, "Docker", 6) == 0) {
+    return "docker";
+  }
+  if (std::strncmp(error, "transmission", 12) == 0 ||
+      std::strncmp(error, "Transmission", 12) == 0) {
+    return "transmission";
+  }
+  if (std::strncmp(error, "opencode", 8) == 0 ||
+      std::strncmp(error, "OpenCode", 8) == 0) {
+    return "opencode";
+  }
+  return nullptr;
+}
+
 String page_head(const char* title) {
   String s;
   s.reserve(9000);
@@ -350,8 +400,138 @@ void WebServerService::handle_root() {
   server_.send(302, "text/plain", "");
 }
 
-String WebServerService::config_page(const String& message) const {
-  const Settings s = settings_.get();
+void WebServerService::apply_config_form(Settings& s) {
+  const Settings previous = s;
+
+  copy_arg(server_.arg("wifi_ssid"), s.wifi_ssid, sizeof(s.wifi_ssid));
+  copy_arg(server_.arg("wifi_pass"), s.wifi_password,
+           sizeof(s.wifi_password), true);
+  copy_arg(server_.arg("admin_user"), s.admin_user, sizeof(s.admin_user));
+  copy_arg(server_.arg("admin_pass"), s.admin_password,
+           sizeof(s.admin_password), true);
+  copy_arg(server_.arg("tz"), s.timezone, sizeof(s.timezone));
+  copy_arg(server_.arg("wx_lat"), s.weather_lat, sizeof(s.weather_lat));
+  copy_arg(server_.arg("wx_lon"), s.weather_lon, sizeof(s.weather_lon));
+  copy_arg(server_.arg("ping_gw"), s.ping_gw, sizeof(s.ping_gw));
+  copy_arg(server_.arg("ping_vps"), s.ping_vps, sizeof(s.ping_vps));
+  copy_arg(server_.arg("ping_dns"), s.ping_dns, sizeof(s.ping_dns));
+  copy_arg(server_.arg("ota_url"), s.ota_manifest_url,
+           sizeof(s.ota_manifest_url));
+
+  const String purifier_ip = server_.arg("purifier_ip");
+  const String purifier_token = server_.arg("purifier_token");
+  copy_arg(purifier_ip, s.purifier_ip, sizeof(s.purifier_ip));
+  copy_arg(purifier_token, s.purifier_token, sizeof(s.purifier_token), true);
+  s.purifier_enabled = server_.hasArg("purifier_enabled");
+
+  const String docker_url = server_.arg("docker_url");
+  const String docker_token = server_.arg("docker_token");
+  const String transmission_url = server_.arg("transmission_url");
+  const String transmission_user = server_.arg("transmission_user");
+  const String transmission_password = server_.arg("transmission_password");
+  const String opencode_url = server_.arg("opencode_url");
+  const String opencode_token = server_.arg("opencode_token");
+  copy_arg(docker_url, s.docker_url, sizeof(s.docker_url));
+  copy_arg(docker_token, s.docker_token, sizeof(s.docker_token), true);
+  char selection_error[192] = {};
+  parse_docker_selection(server_.arg("docker_selected").c_str(), s,
+                         selection_error, sizeof(selection_error));
+  copy_arg(transmission_url, s.transmission_url, sizeof(s.transmission_url));
+  copy_arg(transmission_user, s.transmission_user,
+           sizeof(s.transmission_user));
+  copy_arg(transmission_password, s.transmission_password,
+           sizeof(s.transmission_password), true);
+  copy_arg(opencode_url, s.opencode_url, sizeof(s.opencode_url));
+  copy_arg(opencode_token, s.opencode_token, sizeof(s.opencode_token), true);
+
+  if (docker_token.length() == 0 &&
+      std::strcmp(s.docker_url, previous.docker_url) != 0) {
+    std::memset(s.docker_token, 0, sizeof(s.docker_token));
+  }
+  if (transmission_password.length() == 0 &&
+      (std::strcmp(s.transmission_url, previous.transmission_url) != 0 ||
+       std::strcmp(s.transmission_user, previous.transmission_user) != 0)) {
+    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
+  }
+  if (opencode_token.length() == 0 &&
+      std::strcmp(s.opencode_url, previous.opencode_url) != 0) {
+    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
+  }
+  if (purifier_token.length() == 0 &&
+      std::strcmp(s.purifier_ip, previous.purifier_ip) != 0) {
+    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
+    s.purifier_enabled = false;
+  }
+  if (server_.hasArg("clear_purifier_token")) {
+    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
+    s.purifier_enabled = false;
+  }
+  if (server_.hasArg("clear_docker_token")) {
+    std::memset(s.docker_token, 0, sizeof(s.docker_token));
+  }
+  if (server_.hasArg("clear_transmission_password")) {
+    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
+  }
+  if (server_.hasArg("clear_opencode_token")) {
+    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
+  }
+
+  s.rotation_enabled = server_.hasArg("rotation_enabled");
+  s.rotation_interval_s =
+      parse_interval_arg(server_.arg("rotation_interval_s"),
+                         s.rotation_interval_s);
+  s.purifier_interval_s =
+      parse_interval_arg(server_.arg("purifier_interval_s"),
+                         s.purifier_interval_s);
+  s.docker_enabled = server_.hasArg("docker_enabled");
+  s.docker_interval_s =
+      parse_interval_arg(server_.arg("docker_interval_s"), s.docker_interval_s);
+  s.transmission_enabled = server_.hasArg("transmission_enabled");
+  s.transmission_interval_s = parse_interval_arg(
+      server_.arg("transmission_interval_s"), s.transmission_interval_s);
+  s.opencode_enabled = server_.hasArg("opencode_enabled");
+  s.opencode_interval_s = parse_interval_arg(
+      server_.arg("opencode_interval_s"), s.opencode_interval_s);
+
+  s.schedule.enabled = server_.hasArg("schedule_enabled");
+  parse_hhmm(server_.arg("evening_start").c_str(), s.schedule.evening_min);
+  parse_hhmm(server_.arg("night_start").c_str(), s.schedule.night_min);
+  parse_hhmm(server_.arg("day_start").c_str(), s.schedule.day_min);
+
+  copy_arg(server_.arg("note"), s.note, sizeof(s.note));
+  if (server_.hasArg("bright")) {
+    uint8_t bright = 0;
+    if (parse_percent_arg(server_.arg("bright"), bright)) s.brightness = bright;
+  }
+  if (server_.hasArg("evening_brightness")) {
+    uint8_t bright = 0;
+    if (parse_percent_arg(server_.arg("evening_brightness"), bright)) {
+      s.evening_brightness = bright;
+    }
+  }
+  if (server_.hasArg("night_brightness")) {
+    uint8_t bright = 0;
+    if (parse_percent_arg(server_.arg("night_brightness"), bright)) {
+      s.night_brightness = bright;
+    }
+  }
+  s.auto_ota = server_.hasArg("auto_ota");
+  s.weather_enabled = server_.hasArg("weather_enabled");
+  const int date_format = server_.arg("date_format").toInt();
+  if (date_format >= 0 && date_format <= 2) {
+    s.date_format = static_cast<DateFormat>(date_format);
+  }
+}
+
+String WebServerService::config_page(const String& message,
+                                     const Settings* values,
+                                     const char* focus_id) {
+  Settings fallback;
+  if (values == nullptr) fallback = settings_.get();
+  const Settings& s = values != nullptr ? *values : fallback;
+  auto posted = [this](const char* name, const String& fallback_value) {
+    return server_.hasArg(name) ? server_.arg(name) : fallback_value;
+  };
   const AppState state = g_state.snapshot();
   char evening[8];
   char night[8];
@@ -360,7 +540,12 @@ String WebServerService::config_page(const String& message) const {
   format_hhmm(s.schedule.night_min, night, sizeof(night));
   format_hhmm(s.schedule.day_min, day, sizeof(day));
   char selected[192] = {};
-  format_docker_selection(s, selected, sizeof(selected));
+  if (server_.hasArg("docker_selected")) {
+    std::snprintf(selected, sizeof(selected), "%s",
+                  server_.arg("docker_selected").c_str());
+  } else {
+    format_docker_selection(s, selected, sizeof(selected));
+  }
   char safe_docker_url[160] = {};
   char safe_transmission_url[160] = {};
   char safe_opencode_url[160] = {};
@@ -383,25 +568,32 @@ String WebServerService::config_page(const String& message) const {
          "Задайте 1–100% в разделе «Экран и яркость» и нажмите "
          "«Сохранить и перезагрузить».</div>";
   }
-  if (message.length()) h += "<p class=ok>" + esc(message) + "</p>";
+  if (message.length()) h += "<p class=err>" + esc(message) + "</p>";
   h += "<form method=post action=/config>";
   h += "<input type=hidden name=csrf value=\"";
   h += csrf_token_;
   h += "\">";
 
-  h += "<details class=card open><summary><span>Экран и яркость</span><small>";
-  h += String(s.brightness) + "% / " + String(s.evening_brightness) + "% / " +
-       String(s.night_brightness);
-  h += "%</small></summary><div class=body><div class=grid>";
+  String bright_text = posted("bright", String(s.brightness));
+  String evening_bright_text =
+      posted("evening_brightness", String(s.evening_brightness));
+  String night_bright_text =
+      posted("night_brightness", String(s.night_brightness));
+  String rotation_text =
+      posted("rotation_interval_s", String(s.rotation_interval_s));
+  String display_summary = bright_text + "% / " + evening_bright_text +
+                           "% / " + night_bright_text + "%";
+  section_start(h, "display", "Экран и яркость", display_summary, focus_id,
+                message, true);
+  h += "<div class=grid>";
   field(h, "Яркость, % (0 — выключить, 1..100)", "bright",
-        String(s.brightness).c_str(), "number", nullptr, "min=0 max=100");
+        bright_text.c_str(), "number", nullptr, "min=0 max=100");
   field(h, "Яркость вечера, %", "evening_brightness",
-        String(s.evening_brightness).c_str(), "number", nullptr,
-        "min=0 max=100");
+        evening_bright_text.c_str(), "number", nullptr, "min=0 max=100");
   field(h, "Яркость ночи, %", "night_brightness",
-        String(s.night_brightness).c_str(), "number", nullptr, "min=0 max=100");
+        night_bright_text.c_str(), "number", nullptr, "min=0 max=100");
   field(h, "Ротация, секунд (10..300)", "rotation_interval_s",
-        String(s.rotation_interval_s).c_str(), "number");
+        rotation_text.c_str(), "number");
   h += "</div>";
   h += "<label class=check><input type=checkbox name=rotation_enabled ";
   if (s.rotation_enabled) h += "checked";
@@ -421,21 +613,25 @@ String WebServerService::config_page(const String& message) const {
   h += "</div><p class=muted>0% выключает подсветку. Вернуть экран можно "
        "здесь: задайте 1–100% и сохраните.</p></div></details>";
 
-  h += "<details class=card><summary><span>Расписание</span><small>";
-  h += String(day) + " / " + String(evening) + " / " + String(night);
-  h += "</small></summary><div class=body>";
+  String evening_text = posted("evening_start", String(evening));
+  String night_text = posted("night_start", String(night));
+  String day_text = posted("day_start", String(day));
+  String schedule_summary =
+      day_text + " / " + evening_text + " / " + night_text;
+  section_start(h, "schedule", "Расписание", schedule_summary, focus_id,
+                message);
   h += "<label class=check><input type=checkbox name=schedule_enabled ";
   if (s.schedule.enabled) h += "checked";
   h += "> Автоматически переключать вечер/ночь/день</label><div class=grid>";
-  field(h, "Вечер, HH:MM", "evening_start", evening);
-  field(h, "Ночь, HH:MM", "night_start", night);
-  field(h, "День, HH:MM", "day_start", day);
+  field(h, "Вечер, HH:MM", "evening_start", evening_text.c_str());
+  field(h, "Ночь, HH:MM", "night_start", night_text.c_str());
+  field(h, "День, HH:MM", "day_start", day_text.c_str());
   h += "</div><p class=muted>Порядок: день &lt; вечер &lt; ночь. "
        "Яркость режимов задаётся в разделе «Экран и яркость».</p>"
        "</div></details>";
 
-  h += "<details class=card><summary><span>Сеть и доступ</span>"
-       "<small>Wi-Fi, вход, часовой пояс</small></summary><div class=body>";
+  section_start(h, "network", "Сеть и доступ",
+                "Wi-Fi, вход, часовой пояс", focus_id, message);
   h += "<p class=muted>Пароль Wi-Fi оставьте пустым, чтобы не менять.</p>"
        "<div class=grid>";
   field(h, "SSID", "wifi_ssid", s.wifi_ssid);
@@ -445,8 +641,8 @@ String WebServerService::config_page(const String& message) const {
   field(h, "Часовой пояс (POSIX TZ)", "tz", s.timezone);
   h += "</div></div></details>";
 
-  h += "<details class=card><summary><span>Погода и AQI</span>"
-       "<small>Open-Meteo</small></summary><div class=body>";
+  section_start(h, "weather", "Погода и AQI", "Open-Meteo", focus_id,
+                message);
   h += "<label class=check><input type=checkbox name=weather_enabled ";
   if (s.weather_enabled) h += "checked";
   h += "> Загружать погоду и AQI</label><div class=grid>";
@@ -454,18 +650,21 @@ String WebServerService::config_page(const String& message) const {
   field(h, "Долгота", "wx_lon", s.weather_lon);
   h += "</div></div></details>";
 
-  h += "<details class=card><summary><span>Очиститель Xiaomi</span>"
-       "<small>miIO</small></summary><div class=body>";
+  section_start(h, "purifier", "Очиститель Xiaomi", "miIO", focus_id,
+                message);
   h += "<label class=check><input type=checkbox name=purifier_enabled ";
   if (s.purifier_enabled) h += "checked";
   h += "> Опрашивать очиститель</label><div class=grid>";
   field(h, "IP-адрес", "purifier_ip", s.purifier_ip, "text", "192.0.2.50");
   field(h, "Токен (32 hex)", "purifier_token", "", "password",
         s.purifier_token[0] ? "задан, пусто — не менять" : "32 hex-символа");
-  h += "<label class=check><input type=checkbox name=clear_purifier_token> "
-       "Удалить токен очистителя</label>";
+  h += "<label class=check><input type=checkbox name=clear_purifier_token ";
+  if (server_.hasArg("clear_purifier_token")) h += "checked";
+  h += "> Удалить токен очистителя</label>";
+  String purifier_interval_text =
+      posted("purifier_interval_s", String(s.purifier_interval_s));
   field(h, "Интервал, секунд (60..3600)", "purifier_interval_s",
-        String(s.purifier_interval_s).c_str(), "number");
+        purifier_interval_text.c_str(), "number");
   h += "</div><p class=muted>Пустое поле токена сохраняет текущее значение."
        "</p>";
   const ExternalInfo& external = state.external;
@@ -481,8 +680,7 @@ String WebServerService::config_page(const String& message) const {
   }
   h += "</div></details>";
 
-  h += "<details class=card><summary><span>Docker</span>"
-       "<small>Engine API</small></summary><div class=body>";
+  section_start(h, "docker", "Docker", "Engine API", focus_id, message);
   h += "<label class=check><input type=checkbox name=docker_enabled ";
   if (s.docker_enabled) h += "checked";
   h += "> Показывать контейнеры и CPU/RAM</label><div class=grid>";
@@ -490,18 +688,21 @@ String WebServerService::config_page(const String& message) const {
         "http://192.0.2.10:2375");
   field(h, "Bearer-токен (необязательно)", "docker_token", "", "password",
         s.docker_token[0] ? "задан, пусто — не менять" : "необязательно");
-  h += "<label class=check><input type=checkbox name=clear_docker_token> "
-       "Удалить токен Docker</label>";
+  h += "<label class=check><input type=checkbox name=clear_docker_token ";
+  if (server_.hasArg("clear_docker_token")) h += "checked";
+  h += "> Удалить токен Docker</label>";
+  String docker_interval_text =
+      posted("docker_interval_s", String(s.docker_interval_s));
   field(h, "Интервал, секунд (30..3600)", "docker_interval_s",
-        String(s.docker_interval_s).c_str(), "number");
+        docker_interval_text.c_str(), "number");
   field(h, "Контейнеры на дашборде", "docker_selected", selected, "text",
         "имена через запятую; пусто — первые 5");
   h += "</div><p class=muted>CPU/RAM считаются по видимым контейнерам. "
        "Если socket-proxy закрывает /stats, ресурсы будут показаны как «—»."
        "</p></div></details>";
 
-  h += "<details class=card><summary><span>Transmission</span>"
-       "<small>RPC</small></summary><div class=body>";
+  section_start(h, "transmission", "Transmission", "RPC", focus_id,
+                message);
   h += "<label class=check><input type=checkbox name=transmission_enabled ";
   if (s.transmission_enabled) h += "checked";
   h += "> Показывать скорость, очередь и активный торрент</label>"
@@ -511,15 +712,18 @@ String WebServerService::config_page(const String& message) const {
   field(h, "Пользователь", "transmission_user", s.transmission_user);
   field(h, "Пароль", "transmission_password", "", "password",
         s.transmission_password[0] ? "задан, пусто — не менять" : "необязательно");
-  h += "<label class=check><input type=checkbox name=clear_transmission_password> "
-       "Удалить пароль Transmission</label>";
+  h += "<label class=check><input type=checkbox name=clear_transmission_password ";
+  if (server_.hasArg("clear_transmission_password")) h += "checked";
+  h += "> Удалить пароль Transmission</label>";
+  String transmission_interval_text =
+      posted("transmission_interval_s", String(s.transmission_interval_s));
   field(h, "Интервал, секунд (10..600)", "transmission_interval_s",
-        String(s.transmission_interval_s).c_str(), "number");
+        transmission_interval_text.c_str(), "number");
   h += "</div><p class=muted>Basic Auth и X-Transmission-Session-Id "
        "обрабатываются автоматически.</p></div></details>";
 
-  h += "<details class=card><summary><span>OpenCode</span>"
-       "<small>status proxy</small></summary><div class=body>";
+  section_start(h, "opencode", "OpenCode", "status proxy", focus_id,
+                message);
   h += "<label class=check><input type=checkbox name=opencode_enabled ";
   if (s.opencode_enabled) h += "checked";
   h += "> Показывать статус OpenCode</label><div class=grid>";
@@ -527,23 +731,27 @@ String WebServerService::config_page(const String& message) const {
         "http://192.0.2.13:8099/status");
   field(h, "Bearer-токен", "opencode_token", "", "password",
         s.opencode_token[0] ? "задан, пусто — не менять" : "необязательно");
-  h += "<label class=check><input type=checkbox name=clear_opencode_token> "
-       "Удалить токен OpenCode</label>";
+  h += "<label class=check><input type=checkbox name=clear_opencode_token ";
+  if (server_.hasArg("clear_opencode_token")) h += "checked";
+  h += "> Удалить токен OpenCode</label>";
+  String opencode_interval_text =
+      posted("opencode_interval_s", String(s.opencode_interval_s));
   field(h, "Интервал, секунд (30..3600)", "opencode_interval_s",
-        String(s.opencode_interval_s).c_str(), "number");
+        opencode_interval_text.c_str(), "number");
   h += "</div><p class=muted>Компактный JSON от локального прокси; формат — "
        "в docs/EXTERNAL_DATA.md, готовый прокси — "
        "scripts/opencode_status_proxy.py.</p></div></details>";
 
-  h += "<details class=card><summary><span>ICMP-пинги</span>"
-       "<small>GW / WG / DNS</small></summary><div class=body><div class=grid>";
+  section_start(h, "icmp", "ICMP-пинги", "GW / VPS / DNS", focus_id,
+                message);
+  h += "<div class=grid>";
   field(h, "GW", "ping_gw", s.ping_gw);
-  field(h, "WG", "ping_vps", s.ping_vps);
+  field(h, "VPS", "ping_vps", s.ping_vps);
   field(h, "DNS", "ping_dns", s.ping_dns);
   h += "</div></div></details>";
 
-  h += "<details class=card><summary><span>OTA и обновления</span>"
-       "<small>GitHub Pages</small></summary><div class=body>";
+  section_start(h, "ota", "OTA и обновления", "GitHub Pages", focus_id,
+                message);
   field(h, "Manifest URL", "ota_url", s.ota_manifest_url);
   h += "<label class=check><input type=checkbox name=auto_ota ";
   if (s.auto_ota) h += "checked";
@@ -551,6 +759,12 @@ String WebServerService::config_page(const String& message) const {
 
   h += "<div class=actions><button type=submit>"
        "Сохранить и перезагрузить</button></div></form>";
+  if (valid_focus_id(focus_id)) {
+    h += "<script>const target=document.getElementById('";
+    h += focus_id;
+    h += "');if(target){target.open=true;"
+         "target.scrollIntoView({block:'start'});}</script>";
+  }
   h += page_foot("HTTP Basic передаётся по локальной сети без шифрования. "
                  "Не используйте этот интерфейс в недоверенной сети.");
   return h;
@@ -599,6 +813,13 @@ void WebServerService::handle_config_post() {
 
   Settings s = settings_.get();
   const Settings previous = s;
+  // Best-effort copy of every submitted field, so validation errors can
+  // re-render the form without losing the user's other edits.
+  apply_config_form(s);
+  auto fail = [&](const char* focus, const char* message) {
+    server_.send(400, "text/html; charset=utf-8",
+                 config_page(message, &s, focus));
+  };
   const String wifi_ssid = server_.arg("wifi_ssid");
   const String wifi_pass = server_.arg("wifi_pass");
   const String admin_user = server_.arg("admin_user");
@@ -621,8 +842,7 @@ void WebServerService::handle_config_post() {
       !arg_fits(ping_vps, sizeof(s.ping_vps)) ||
       !arg_fits(ping_dns, sizeof(s.ping_dns)) ||
       !arg_fits(ota_url, sizeof(s.ota_manifest_url))) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Поле настроек слишком длинное"));
+    fail("network", "Поле настроек слишком длинное");
     return;
   }
   if (has_control_chars(wifi_ssid) || has_control_chars(wifi_pass) ||
@@ -630,27 +850,24 @@ void WebServerService::handle_config_post() {
       has_control_chars(timezone) || has_control_chars(ping_gw) ||
       has_control_chars(ping_vps) || has_control_chars(ping_dns) ||
       has_control_chars(ota_url)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Недопустимые управляющие символы"));
+    fail("network", "Недопустимые управляющие символы");
     return;
   }
   if (admin_user.indexOf(':') >= 0) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Имя администратора не должно содержать ':'"));
+    fail("network", "Имя администратора не должно содержать ':'");
     return;
   }
   if (!valid_coordinate(weather_lat, -90.0, 90.0) ||
       !valid_coordinate(weather_lon, -180.0, 180.0) ||
       (weather_lat.length() == 0) != (weather_lon.length() == 0)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Координаты погоды: число, широта -90..90, долгота -180..180"));
+    fail("weather",
+         "Координаты погоды: число, широта -90..90, долгота -180..180");
     return;
   }
   if (ota_url.length() != 0 &&
       (!ota_url.startsWith("https://") ||
        !settings_valid_url(ota_url.c_str()))) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Manifest URL должен быть https://"));
+    fail("ota", "Manifest URL должен быть https://");
     return;
   }
 
@@ -671,8 +888,7 @@ void WebServerService::handle_config_post() {
   if (purifier_ip.length() > sizeof(s.purifier_ip) - 1 ||
       purifier_token.length() > sizeof(s.purifier_token) - 1 ||
       has_control_chars(purifier_ip) || has_control_chars(purifier_token)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Очиститель: слишком длинный IP или токен"));
+    fail("purifier", "Очиститель: слишком длинный IP или токен");
     return;
   }
   copy_arg(purifier_ip, s.purifier_ip, sizeof(s.purifier_ip));
@@ -695,8 +911,7 @@ void WebServerService::handle_config_post() {
       !arg_fits(transmission_password, sizeof(s.transmission_password)) ||
       !arg_fits(opencode_url, sizeof(s.opencode_url)) ||
       !arg_fits(opencode_token, sizeof(s.opencode_token))) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Внешние сервисы: слишком длинный адрес или токен"));
+    fail("docker", "Внешние сервисы: слишком длинный адрес или токен");
     return;
   }
   if (has_control_chars(docker_url) || has_control_chars(docker_token) ||
@@ -705,8 +920,7 @@ void WebServerService::handle_config_post() {
       has_control_chars(transmission_user) ||
       has_control_chars(transmission_password) ||
       has_control_chars(opencode_url) || has_control_chars(opencode_token)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Внешние сервисы: недопустимые управляющие символы"));
+    fail("docker", "Внешние сервисы: недопустимые управляющие символы");
     return;
   }
   copy_arg(docker_url, s.docker_url, sizeof(s.docker_url));
@@ -714,8 +928,7 @@ void WebServerService::handle_config_post() {
   char selection_error[192] = {};
   if (!parse_docker_selection(docker_selected.c_str(), s, selection_error,
                               sizeof(selection_error))) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page(selection_error));
+    fail("docker", selection_error);
     return;
   }
   copy_arg(transmission_url, s.transmission_url, sizeof(s.transmission_url));
@@ -783,14 +996,13 @@ void WebServerService::handle_config_post() {
       !parse_hhmm(server_.arg("night_start").c_str(), s.schedule.night_min) ||
       !parse_hhmm(server_.arg("day_start").c_str(), s.schedule.day_min) ||
       !night_schedule_valid(s.schedule)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Расписание: укажите время как HH:MM и порядок день < вечер < ночь"));
+    fail("schedule",
+         "Расписание: укажите время как HH:MM и порядок день < вечер < ночь");
     return;
   }
   const String note = server_.arg("note");
   if (!arg_fits(note, sizeof(s.note)) || has_control_chars(note)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Заметка слишком длинная или содержит управляющие символы"));
+    fail("display", "Заметка слишком длинная или содержит управляющие символы");
     return;
   }
   copy_arg(note, s.note, sizeof(s.note));
@@ -798,8 +1010,7 @@ void WebServerService::handle_config_post() {
   if (server_.hasArg("bright")) {
     uint8_t bright = 0;
     if (!parse_percent_arg(server_.arg("bright"), bright)) {
-      server_.send(400, "text/html; charset=utf-8",
-                   config_page("Яркость: введите целое число 0..100"));
+      fail("display", "Яркость: введите целое число 0..100");
       return;
     }
     s.brightness = bright;
@@ -808,8 +1019,7 @@ void WebServerService::handle_config_post() {
     uint8_t evening_bright = 0;
     if (!parse_percent_arg(server_.arg("evening_brightness"),
                            evening_bright)) {
-      server_.send(400, "text/html; charset=utf-8",
-                   config_page("Яркость вечера: введите целое число 0..100"));
+      fail("display", "Яркость вечера: введите целое число 0..100");
       return;
     }
     s.evening_brightness = evening_bright;
@@ -817,8 +1027,7 @@ void WebServerService::handle_config_post() {
   if (server_.hasArg("night_brightness")) {
     uint8_t night_bright = 0;
     if (!parse_percent_arg(server_.arg("night_brightness"), night_bright)) {
-      server_.send(400, "text/html; charset=utf-8",
-                   config_page("Яркость ночи: введите целое число 0..100"));
+      fail("display", "Яркость ночи: введите целое число 0..100");
       return;
     }
     s.night_brightness = night_bright;
@@ -831,45 +1040,41 @@ void WebServerService::handle_config_post() {
   }
 
   if (s.admin_user[0] == '\0' || s.admin_password[0] == '\0') {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Логин и пароль не могут быть пустыми"));
+    fail("network", "Логин и пароль не могут быть пустыми");
     return;
   }
   if (std::strlen(s.admin_password) < 8 ||
       std::strcmp(s.admin_password, "change-me") == 0) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Пароль администратора — минимум 8 символов"));
+    fail("network", "Пароль администратора — минимум 8 символов");
     return;
   }
 
   uint8_t purifier_token_bytes[kMiioTokenBytes] = {};
   if (s.purifier_ip[0] != '\0' && !miio_valid_ipv4(s.purifier_ip)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Очиститель: IP должен быть в формате IPv4"));
+    fail("purifier", "Очиститель: IP должен быть в формате IPv4");
     return;
   }
   if (s.purifier_token[0] != '\0' &&
       !miio_parse_token(s.purifier_token, purifier_token_bytes)) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Очиститель: токен — ровно 32 hex-символа"));
+    fail("purifier", "Очиститель: токен — ровно 32 hex-символа");
     return;
   }
   if (s.purifier_enabled &&
       (s.purifier_ip[0] == '\0' || s.purifier_token[0] == '\0')) {
-    server_.send(400, "text/html; charset=utf-8",
-                 config_page("Очиститель: укажите IP и токен или снимите галочку"));
+    fail("purifier",
+         "Очиститель: укажите IP и токен или снимите галочку");
     return;
   }
 
   char error[192] = {};
   if (!settings_validate_external(s, error, sizeof(error))) {
-    server_.send(400, "text/html; charset=utf-8", config_page(error));
+    fail(focus_for_validation_error(error), error);
     return;
   }
 
   if (!settings_.save_checked(s)) {
     server_.send(500, "text/html; charset=utf-8",
-                 config_page("Не удалось сохранить настройки в NVS"));
+                 config_page("Не удалось сохранить настройки в NVS", &s));
     return;
   }
   LOGI("web: config saved, rebooting");

@@ -773,7 +773,7 @@ void NetWorker::update_pings(const Settings& settings) {
   last_ping_ms_ = millis();
   PingInfo pings[kMaxPingTargets];
   const char* hosts[kMaxPingTargets] = {settings.ping_gw, settings.ping_vps, settings.ping_dns};
-  const char* labels[kMaxPingTargets] = {"GW", "WG", "DNS"};
+  const char* labels[kMaxPingTargets] = {"GW", "VPS", "DNS"};
   for (size_t i = 0; i < kMaxPingTargets; ++i) {
     snprintf(pings[i].label, sizeof(pings[i].label), "%s", labels[i]);
     pings[i].configured = hosts[i][0] != '\0';

@@ -94,15 +94,15 @@ const char* visible_overall_status(const OpenCodeInfo& info) {
   return "operational";
 }
 
-lv_color_t usage_color(uint8_t remaining_pct) {
-  const uint8_t remaining = remaining_pct > 100U ? 100U : remaining_pct;
-  if (remaining >= 100U) {
+lv_color_t usage_color(uint8_t percent) {
+  if (percent > 100U) percent = 100U;
+  if (percent >= 100U) {
     return palette().red;
   }
-  if (remaining >= 90U) {
+  if (percent >= 90U) {
     return palette().orange;
   }
-  if (remaining >= 75U) {
+  if (percent >= 75U) {
     return palette().amber;
   }
   return palette().green;
@@ -251,7 +251,7 @@ void dashboard_network_create(DashboardNetwork& d, lv_event_cb_t version_cb,
 
   make_divider(tx_card, 14, 86, 194);
 
-  d.tx_active = make_label(tx_card, "Активных - · В очереди -",
+  d.tx_active = make_label(tx_card, "Активных - · Очередь -",
                             &theme().muted14);
   lv_obj_set_pos(d.tx_active, 14, 102);
   set_long_label(d.tx_active, 194, 18, LV_LABEL_LONG_MODE_DOTS);
@@ -438,7 +438,7 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
     std::snprintf(up, sizeof(up), "↑ %s", buffer);
     set_label_text(d.tx_up, up);
 
-    std::snprintf(buffer, sizeof(buffer), "Активных %u · В очереди %u",
+    std::snprintf(buffer, sizeof(buffer), "Активных %u · Очередь %u",
                   static_cast<unsigned>(tx.active),
                   static_cast<unsigned>(tx.queued));
     set_label_text(d.tx_active, buffer);
@@ -469,7 +469,7 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
   } else {
     set_label_text(d.tx_down, "↓ -");
     set_label_text(d.tx_up, "↑ -");
-    set_label_text(d.tx_active, "Активных - · В очереди -");
+    set_label_text(d.tx_active, "Активных - · Очередь -");
     set_label_text_safe(d.tx_name,
                         tx.status[0] != '\0' ? tx.status : "Нет данных");
     lv_bar_set_value(d.tx_bar, 0, LV_ANIM_OFF);
@@ -523,7 +523,7 @@ void dashboard_network_update(DashboardNetwork& d, const AppState& state) {
     const bool show = opencode_valid && meter.valid;
     const uint8_t remaining = show ? meter.remaining_pct : 0;
     const uint8_t used = show ? opencode_used_percent(remaining) : 0;
-    const lv_color_t color = show ? usage_color(remaining) : p.muted;
+    const lv_color_t color = show ? usage_color(used) : p.muted;
     set_bar_value_if_changed(row.bar, used);
     set_bg_color_if_changed(row.bar, p.panel_alt, LV_PART_MAIN);
     set_bg_color_if_changed(row.bar, color, LV_PART_INDICATOR);

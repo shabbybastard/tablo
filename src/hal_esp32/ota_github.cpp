@@ -114,8 +114,7 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
     apply_current_backlight();
     return false;
   }
-  backlight_set(0);
-  if (!backlight_is_off()) {
+  if (!backlight_force_off()) {
     snprintf(ota.status, sizeof(ota.status), "Подсветка не выключилась");
     ota.downloading = false;
     publish_ota(ota);

@@ -249,15 +249,16 @@ void dashboard_create(Dashboard& d, lv_event_cb_t version_cb,
   d.purifier_pm_dot = make_dot(purifier_card, 14, 154, 10, palette().muted);
   lv_obj_t* pm_caption = make_label(purifier_card, "PM2.5",
                                      &theme().muted14);
-  lv_obj_set_pos(pm_caption, 32, 146);
+  lv_obj_set_pos(pm_caption, 32, 151);
   set_long_label(pm_caption, 48, 20, LV_LABEL_LONG_MODE_CLIP);
 
   d.purifier_pm = make_label(purifier_card, "--", &theme().text28);
-  lv_obj_set_pos(d.purifier_pm, 84, 142);
-  set_long_label(d.purifier_pm, 54, 34, LV_LABEL_LONG_MODE_CLIP);
+  lv_obj_set_pos(d.purifier_pm, 72, 142);
+  set_long_label(d.purifier_pm, 54, 34, LV_LABEL_LONG_MODE_CLIP,
+                 LV_TEXT_ALIGN_RIGHT);
 
   d.purifier_unit = make_label(purifier_card, "мкг/м3", &theme().muted14);
-  lv_obj_set_pos(d.purifier_unit, 140, 148);
+  lv_obj_set_pos(d.purifier_unit, 140, 151);
   set_long_label(d.purifier_unit, 76, 20, LV_LABEL_LONG_MODE_CLIP);
 
   d.purifier_status = make_label(purifier_card, "Ожидание опроса",

@@ -198,9 +198,9 @@ int main() {
             std::strcmp(state.opencode.components[0], "operational") == 0 &&
             std::strcmp(state.opencode.components[1], "operational") == 0 &&
             state.opencode.usage[0].valid &&
-            state.opencode.usage[0].remaining_pct == 72 &&
-            state.opencode.usage[1].remaining_pct == 82 &&
-            state.opencode.usage[2].remaining_pct == 95,
+            state.opencode.usage[0].remaining_pct == 60 &&
+            state.opencode.usage[1].remaining_pct == 25 &&
+            state.opencode.usage[2].remaining_pct == 10,
         "opencode status data from mock");
   check(state.opencode.interval_s == 60, "opencode interval from mock");
   check(state.purifier_interval_s == 300, "purifier interval from mock");

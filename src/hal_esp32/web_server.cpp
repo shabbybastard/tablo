@@ -1131,8 +1131,7 @@ void WebServerService::handle_upload_write() {
       server_.client().stop();
       return;
     }
-    backlight_set(0);
-    if (!backlight_is_off()) {
+    if (!backlight_force_off()) {
       fail_upload("backlight did not turn off");
       return;
     }

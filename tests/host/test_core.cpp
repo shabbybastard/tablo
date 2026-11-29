@@ -454,6 +454,16 @@ void test_json_uint64_and_elements() {
   assert(!doc.get_string_element_at("items", 0, "names", 2, text, sizeof(text)));
   assert(!doc.get_string_element_at("items", 1, "names", 0, text, sizeof(text)));
   assert(!doc.get_string_element_at("items", 0, "missing", 0, text, sizeof(text)));
+
+  // The token array has a hard 8192-token ceiling; oversized JSON must fail
+  // instead of growing memory without bound.
+  std::string over_token_cap = "[";
+  for (int i = 0; i < 9000; ++i) {
+    if (i != 0) over_token_cap += ',';
+    over_token_cap += std::to_string(i);
+  }
+  over_token_cap += "]";
+  assert(!doc.parse(over_token_cap.c_str(), over_token_cap.size()));
 }
 
 void test_docker() {
@@ -579,6 +589,60 @@ void test_docker() {
   assert(capped.count == tablo::kMaxDockerSummaries);
   assert(capped.running == 10);
   assert(std::strcmp(capped.items[15].name, "c15") == 0);
+
+  // Regression: real /containers/json responses can exceed the old 24 KiB
+  // body cap and 4096-token parser cap. This payload is ~60 KiB and needs
+  // ~6.5k tokens, while remaining below the new 64 KiB / 8192-token limits.
+  constexpr int kLargeContainerCount = 72;
+  constexpr int kLargeLabelCount = 20;
+  std::string large = "[";
+  for (int i = 0; i < kLargeContainerCount; ++i) {
+    char id[65] = {};
+    char image_id[72] = {};
+    std::snprintf(id, sizeof(id), "%064llx",
+                  static_cast<unsigned long long>(i));
+    std::snprintf(image_id, sizeof(image_id), "sha256:%064llx",
+                  static_cast<unsigned long long>(i + 1));
+    if (i != 0) large += ',';
+    large += "{\"Id\":\"";
+    large += id;
+    large += "\",\"Names\":[\"/c";
+    large += std::to_string(i);
+    large += "\"],\"Image\":\"registry.example.test/t/s:2026.11\",\"ImageID\":\"";
+    large += image_id;
+    large += "\",\"Command\":\"/s --config /etc/s/config.yaml\",\"Created\":";
+    large += std::to_string(1795900000 + i);
+    large += ",\"Ports\":[{\"IP\":\"0.0.0.0\",\"PrivatePort\":8080,"
+             "\"PublicPort\":";
+    large += std::to_string(18080 + i);
+    large += ",\"Type\":\"tcp\"}],\"Labels\":{";
+    for (int j = 0; j < kLargeLabelCount; ++j) {
+      if (j != 0) large += ',';
+      large += "\"k" + std::to_string(j) + "\":\"v" +
+               std::to_string(j) + "\"";
+    }
+    large += "},\"State\":\"";
+    large += (i % 2 == 0) ? "running" : "exited";
+    large += "\",\"Status\":\"";
+    large += (i % 2 == 0) ? "Up 2 hours" : "Exited (0) 2 hours ago";
+    large += "\",\"HostConfig\":{\"NetworkMode\":\"bridge\"},";
+    large += "\"NetworkSettings\":{\"Networks\":{\"n\":{"
+             "\"NetworkID\":\"0123456789abcdef\","
+             "\"EndpointID\":\"0123456789abcdef\","
+             "\"Gateway\":\"172.18.0.1\","
+             "\"IPAddress\":\"172.18.0.2\","
+             "\"IPPrefixLen\":16}}}}";
+  }
+  large += "]";
+  assert(large.size() > 58U * 1024U);
+  assert(large.size() < 64U * 1024U);
+  tablo::DockerContainerList large_list;
+  assert(tablo::docker_parse_containers(large.c_str(), large.size(),
+                                        large_list));
+  assert(large_list.count == tablo::kMaxDockerSummaries);
+  assert(large_list.running == 36);
+  assert(std::strcmp(large_list.items[0].name, "c0") == 0);
+  assert(std::strcmp(large_list.items[15].name, "c15") == 0);
 
   const char* empty = "[]";
   tablo::DockerContainerList empty_list;

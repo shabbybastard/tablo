@@ -96,9 +96,9 @@
       "go": "operational"
     },
     "usage": {
-      "rolling": { "remaining": 72 },
-      "weekly": { "remaining": 82 },
-      "monthly": { "remaining": 95 }
+      "rolling": { "remaining": 60 },
+      "weekly": { "remaining": 25 },
+      "monthly": { "remaining": 10 }
     },
     "updated_uptime_s": 3700
   },

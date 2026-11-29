@@ -17,7 +17,9 @@ namespace tablo {
 namespace {
 
 constexpr size_t kInitialTokens = 512;
-constexpr size_t kMaxTokens = 4096;
+// Hard cap for the token array: worst-case allocation is bounded by
+// kMaxTokens * sizeof(jsmntok_t), never by the input length.
+constexpr size_t kMaxTokens = 8192;
 constexpr size_t kNumberBuffer = 64;
 
 bool read_hex4(const char*& cursor, const char* end, uint32_t& value) {

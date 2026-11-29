@@ -71,7 +71,7 @@ void fill_opencode_sample(OpenCodeInfo& opencode, uint32_t uptime_s) {
                 "operational");
   std::snprintf(opencode.components[1], sizeof(opencode.components[1]),
                 "operational");
-  const uint8_t remaining[kOpenCodeUsageMeterCount] = {72, 82, 95};
+  const uint8_t remaining[kOpenCodeUsageMeterCount] = {60, 25, 10};
   for (size_t i = 0; i < kOpenCodeUsageMeterCount; ++i) {
     opencode.usage[i].remaining_pct = remaining[i];
     opencode.usage[i].valid = true;

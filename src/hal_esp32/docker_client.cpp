@@ -11,7 +11,7 @@
 namespace tablo {
 namespace {
 
-constexpr size_t kListMaxBody = 24576;
+constexpr size_t kListMaxBody = 65536;
 constexpr size_t kInfoMaxBody = 16384;
 constexpr size_t kStatsMaxBody = 16384;
 constexpr uint16_t kStatsTimeoutMs = 2500;

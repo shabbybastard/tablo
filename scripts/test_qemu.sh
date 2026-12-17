@@ -29,12 +29,19 @@ fail() {
   exit 1
 }
 
+LAST_MARKER_LINE=0
 require_line() {
-  if ! grep -Fq -- "$1" "$CLEAN_LOG"; then
+  local line
+  line="$(grep -Fn -- "$1" "$CLEAN_LOG" | head -1 | cut -d: -f1 || true)"
+  if [[ -z "$line" ]]; then
     echo "--- UART tail ---" >&2
     tail -40 "$CLEAN_LOG" >&2 || true
     fail "UART marker not found: $1"
   fi
+  if (( line <= LAST_MARKER_LINE )); then
+    fail "UART marker out of order: $1 (line $line after $LAST_MARKER_LINE)"
+  fi
+  LAST_MARKER_LINE=$line
   echo "  ok: $1"
 }
 
@@ -93,6 +100,7 @@ MERGE_ARGS=(
 echo "==> Merging flash image (16 MB)"
 "${ESPTOOL[@]}" "${MERGE_ARGS[@]}"
 truncate -s 16M "$FLASH_IMAGE"
+[[ "$(stat -c%s "$FLASH_IMAGE")" -eq 16777216 ]] || fail "flash image is not 16 MB"
 
 echo "==> Running QEMU for ${QEMU_TIMEOUT}s"
 set +e
@@ -126,9 +134,9 @@ require_line "[display] ST7701S init 480x480"
 require_line "[display] ready"
 require_line "[display] LVGL 480x480"
 require_line "[touch] QEMU: GT911 is not modeled, UI is read-only"
+require_line "lvgl: UI ready 480x480"
 require_line "wifi: QEMU detected, Wi-Fi is unavailable, continuing offline"
 require_line "net: worker started on core 0"
-require_line "lvgl: UI ready 480x480"
 require_line "boot: services started"
 
 if grep -Eiq "Guru Meditation Error|panic|abort\(\)|assert failed|Backtrace:|Rebooting\.\.\." "$CLEAN_LOG"; then

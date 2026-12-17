@@ -7,6 +7,34 @@
 namespace tablo {
 namespace ui {
 
+/** Semantic colour roles shared by every screen. */
+enum class UiColorRole : uint8_t {
+  Bg = 0,
+  StatusBg,
+  Panel,
+  PanelAlt,
+  Border,
+  Text,
+  Muted,
+  Title,
+  Calendar,
+  MutedDim,
+  Accent,
+  Green,
+  Red,
+  Amber,
+  Orange,
+  Blue,
+  DarkText,
+  GreenTint,
+  AmberTint,
+  RedTint,
+  AccentTint,
+  AqiOrange,
+  AqiViolet,
+  Count,
+};
+
 struct Palette {
   lv_color_t bg;
   lv_color_t status_bg;
@@ -15,6 +43,9 @@ struct Palette {
   lv_color_t border;
   lv_color_t text;
   lv_color_t muted;
+  lv_color_t title;
+  lv_color_t calendar;
+  lv_color_t muted_dim;
   lv_color_t accent;
   lv_color_t green;
   lv_color_t red;
@@ -22,6 +53,12 @@ struct Palette {
   lv_color_t orange;
   lv_color_t blue;
   lv_color_t dark_text;
+  lv_color_t green_tint;
+  lv_color_t amber_tint;
+  lv_color_t red_tint;
+  lv_color_t accent_tint;
+  lv_color_t aqi_orange;
+  lv_color_t aqi_violet;
 };
 
 struct Theme {
@@ -34,18 +71,10 @@ struct Theme {
   lv_style_t card;
   lv_style_t divider;
 
-  lv_style_t text14;
-  lv_style_t text16_bold;
-  lv_style_t text18;
-  lv_style_t text18_bold;
-  lv_style_t text28;
-  lv_style_t muted12;
-  lv_style_t muted14;
-  lv_style_t muted18;
-  lv_style_t accent14;
-  lv_style_t accent18;
-  lv_style_t accent28;
   lv_style_t clock;
+  lv_style_t input;
+  lv_style_t roller_main;
+  lv_style_t roller_selected;
 
   lv_style_t pill;
   lv_style_t dot_active;
@@ -67,6 +96,10 @@ struct Theme {
   lv_style_t switch_knob;
 
   lv_style_t chart;
+
+  lv_style_t text_role[static_cast<size_t>(UiColorRole::Count)];
+  lv_style_t bg_role[static_cast<size_t>(UiColorRole::Count)];
+  lv_style_t border_role[static_cast<size_t>(UiColorRole::Count)];
 };
 
 /** Initialize style objects once, before any screen is built. */
@@ -75,14 +108,26 @@ void theme_init();
 /** Swap the palette. Safe to call while the UI is running. */
 void theme_apply(DisplayMode mode);
 
-/**
- * Track a top-level screen so theme_apply() can repaint local palette colours
- * inside it. Screens are deduplicated; deleted screens are skipped safely.
- */
-void theme_register_screen(lv_obj_t* screen);
-
 Theme& theme();
 const Palette& palette();
+
+lv_color_t role_color(UiColorRole role);
+/** Tint background paired with a semantic status colour. */
+UiColorRole tint_role(UiColorRole role);
+
+/** Attach a shared role style (always applied, used at widget creation). */
+void set_text_role(lv_obj_t* obj, UiColorRole role,
+                   lv_style_selector_t selector = 0);
+void set_bg_role(lv_obj_t* obj, UiColorRole role,
+                 lv_style_selector_t selector = 0);
+void set_border_role(lv_obj_t* obj, UiColorRole role,
+                     lv_style_selector_t selector = 0);
+
+/** Update a role style only when its resolved colour actually changed. */
+void set_text_role_if_changed(lv_obj_t* obj, UiColorRole role,
+                              lv_style_selector_t selector = 0);
+void set_bg_role_if_changed(lv_obj_t* obj, UiColorRole role,
+                            lv_style_selector_t selector = 0);
 
 }  // namespace ui
 }  // namespace tablo

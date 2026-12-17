@@ -4,7 +4,9 @@
 #include <cstdio>
 
 #include "core/platform.h"
+#include "status_bar.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
@@ -34,9 +36,10 @@ uint8_t clamp_brightness(uint8_t value) {
   return clamp_brightness_percent(value);
 }
 
+/** Only the number goes into the value label; "%" is its own caption. */
 void set_value_text(BrightnessControl& control, uint8_t percent) {
   char buffer[8];
-  std::snprintf(buffer, sizeof(buffer), "%u%%",
+  std::snprintf(buffer, sizeof(buffer), "%u",
                 static_cast<unsigned>(percent));
   set_label_text(control.value, buffer);
 }
@@ -70,26 +73,38 @@ void slider_changed_cb(lv_event_t* event) {
   }
 }
 
-void add_mode_row(lv_obj_t* panel, int32_t y, BrightnessMode mode,
-                  BrightnessScreen& screen) {
+/* ----------------------------------------------------------- flex helpers */
+
+/** One mode block: name, metric value with "%" and the slider under it. */
+void add_mode_row(lv_obj_t* card, BrightnessMode mode, BrightnessScreen& screen) {
   BrightnessControl& control = screen.controls[mode_index(mode)];
   const uint8_t initial = mode == BrightnessMode::Day
                               ? 80
                               : (mode == BrightnessMode::Evening ? 48 : 20);
   control.desired = initial;
 
-  lv_obj_t* caption = make_label(panel, mode_title(mode), &theme().text18);
-  lv_obj_set_pos(caption, 20, y);
-  lv_obj_set_size(caption, 220, 26);
+  lv_obj_t* block = make_flex_column(card, UI_GAP);
+  lv_obj_set_width(block, LV_PCT(100));
+  lv_obj_set_style_pad_bottom(block, UI_BLOCK_BOTTOM_PAD, 0);
 
-  control.value = make_label(panel, "80%", &theme().accent18);
-  lv_obj_set_pos(control.value, 280, y);
-  lv_obj_set_size(control.value, 156, 26);
-  lv_obj_set_style_text_align(control.value, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_t* header = make_flex_row(block, UI_GAP);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START);
 
-  control.slider = lv_slider_create(panel);
-  lv_obj_set_pos(control.slider, 20, y + 38);
-  lv_obj_set_size(control.slider, 416, 8);
+  lv_obj_t* name = make_label(header, mode_title(mode), nullptr);
+  lv_obj_set_style_text_font(name, UI_FONT_BODY, 0);
+  set_text_role(name, UiColorRole::Text);
+  lv_obj_set_size(name, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  char initial_text[8];
+  std::snprintf(initial_text, sizeof(initial_text), "%u",
+                static_cast<unsigned>(initial));
+  make_value_unit(header, &control.value, nullptr, initial_text, "%",
+                  UiValueScale::Body);
+
+  control.slider = lv_slider_create(block);
+  lv_obj_set_size(control.slider, LV_PCT(100), UI_SLIDER_H);
+  lv_obj_set_ext_click_area(control.slider, UI_SLIDER_HIT_PAD);
   lv_slider_set_range(control.slider, 0, 100);
   lv_slider_set_value(control.slider, initial, LV_ANIM_OFF);
   lv_obj_add_style(control.slider, &theme().slider_track, LV_PART_MAIN);
@@ -142,57 +157,26 @@ void sync_control(BrightnessScreen& screen, BrightnessControl& control,
 }  // namespace
 
 void brightness_screen_create(BrightnessScreen& s, lv_event_cb_t back_cb) {
-  lv_obj_t* scr = lv_obj_create(nullptr);
-  lv_obj_remove_style_all(scr);
-  lv_obj_add_style(scr, &theme().screen, 0);
-  remove_flags(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_t* scr = ui_screen();
   s.screen = scr;
 
-  lv_obj_t* title = make_label(scr, "Яркость по времени", &theme().text28);
-  lv_obj_set_pos(title, 14, 12);
-  lv_obj_set_size(title, 330, 38);
-  lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
+  ui_header_sub(scr, "Яркость режимов", back_cb, &s.back_button);
 
-  s.back_button = lv_button_create(scr);
-  lv_obj_remove_style_all(s.back_button);
-  lv_obj_add_style(s.back_button, &theme().button_ghost, 0);
-  lv_obj_add_style(s.back_button, &theme().button_ghost_pressed,
-                   LV_STATE_PRESSED);
-  lv_obj_set_pos(s.back_button, 352, 12);
-  lv_obj_set_size(s.back_button, 114, 34);
-  lv_obj_set_style_shadow_width(s.back_button, 0, 0);
-  remove_flags(s.back_button, LV_OBJ_FLAG_SCROLLABLE);
-  if (back_cb != nullptr) {
-    lv_obj_add_event_cb(s.back_button, back_cb, LV_EVENT_CLICKED, nullptr);
+  /* Single card, three equally spaced control blocks. */
+  lv_obj_t* panel = ui_card(scr);
+  lv_obj_set_width(panel, LV_PCT(100));
+  lv_obj_set_flex_grow(panel, 1);
+  lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+  for (size_t i = 0; i < mode_index(BrightnessMode::Count); ++i) {
+    add_mode_row(panel, static_cast<BrightnessMode>(i), s);
   }
 
-  lv_obj_t* back_label = make_label(s.back_button, "Назад", &theme().muted14);
-  lv_obj_set_size(back_label, 108, 20);
-  lv_obj_set_style_text_align(back_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(back_label);
-
-  lv_obj_t* subtitle = make_label(scr, "День, вечер и ночь", &theme().muted14);
-  lv_obj_set_pos(subtitle, 14, 54);
-  lv_obj_set_size(subtitle, 452, 20);
-  lv_label_set_long_mode(subtitle, LV_LABEL_LONG_MODE_DOTS);
-
-  lv_obj_t* panel = make_card(scr, 12, 82, 456, 326);
-
-  add_mode_row(panel, 18, BrightnessMode::Day, s);
-  make_divider(panel, 20, 90, 416);
-  add_mode_row(panel, 110, BrightnessMode::Evening, s);
-  make_divider(panel, 20, 182, 416);
-  add_mode_row(panel, 202, BrightnessMode::Night, s);
-  make_divider(panel, 20, 274, 416);
-
-  lv_obj_t* hint =
-      make_label(panel,
-                 "0% - выключить, 1-100% - яркость. Коснитесь экрана или откройте веб.",
-                 &theme().muted14);
-  lv_obj_set_pos(hint, 20, 284);
-  lv_obj_set_size(hint, 416, 32);
+  lv_obj_t* hint = make_caption(
+      scr,
+      "0% - выключить, 1-100% - яркость. Коснитесь экрана или откройте веб.");
+  lv_obj_set_width(hint, LV_PCT(100));
   lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
 }

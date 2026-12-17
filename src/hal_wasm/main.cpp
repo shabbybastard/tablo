@@ -113,6 +113,25 @@ extern "C" EMSCRIPTEN_KEEPALIVE void tablo_preview_pointer(int x, int y, int pre
   }
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE int tablo_preview_page_count() {
+  return tablo::ui_home_page_count();
+}
+
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tablo_preview_show_page(int page) {
+  tablo::ui_home_show_page(page);
+  tablo::ui_update(tablo::g_state.snapshot());
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tablo_preview_step_page(int delta) {
+  tablo::ui_home_page_step(delta);
+  tablo::ui_update(tablo::g_state.snapshot());
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tablo_preview_set_freshness(int mode) {
+  tablo::mock_provider().setFreshnessMode(mode);
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb(tick_ms);

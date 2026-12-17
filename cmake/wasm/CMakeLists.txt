@@ -66,7 +66,7 @@ target_link_options(tablo PRIVATE
   -sALLOW_MEMORY_GROWTH=1
   -sEXIT_RUNTIME=0
   -sSTACK_SIZE=1048576
-  "-sEXPORTED_FUNCTIONS=['_main','_tablo_preview_pointer']"
+  "-sEXPORTED_FUNCTIONS=['_main','_tablo_preview_pointer','_tablo_preview_page_count','_tablo_preview_show_page','_tablo_preview_step_page']"
   "--preload-file=${PROJECT_ROOT}/preview/mock_data.json@/mock_data.json"
 )
 

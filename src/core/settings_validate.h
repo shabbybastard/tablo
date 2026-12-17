@@ -18,7 +18,7 @@ void redact_url_for_display(const char* url, char* out, size_t cap);
 /**
  * Clamp/enforce invariants on settings loaded from an untrusted source
  * (NVS blob, legacy keys, SD/JSON). Guarantees NUL-terminated strings,
- * docker_selected_count <= 5 and safe numeric ranges. Returns true when
+ * docker_selected_count <= 6 and safe numeric ranges. Returns true when
  * anything was changed.
  */
 bool settings_sanitize(Settings& settings);

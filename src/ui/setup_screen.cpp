@@ -3,50 +3,20 @@
 #include <cstdio>
 
 #include "core/platform.h"
-#include "fonts/fonts.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
 namespace ui {
 namespace {
+constexpr int32_t kSetupHeaderHeight = 34;
+constexpr int32_t kSetupBackWidth = 96;
+constexpr int32_t kChoiceHeight = 88;
+constexpr int32_t kHeadingGap = 2;
+constexpr int32_t kHeadingHeight =
+    UI_METRIC_LINE_H + kHeadingGap + UI_CAPTION_LINE_H;
 
-lv_obj_t* make_choice_button(lv_obj_t* parent, int32_t y, const char* title,
-                             const char* subtitle, lv_event_cb_t callback) {
-  lv_obj_t* button = lv_button_create(parent);
-  lv_obj_remove_style_all(button);
-  lv_obj_add_style(button, &theme().button_ghost, 0);
-  lv_obj_add_style(button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
-  lv_obj_set_pos(button, 12, y);
-  lv_obj_set_size(button, 456, 88);
-  lv_obj_set_style_shadow_width(button, 0, 0);
-  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scrollbar_mode(button, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
-
-  lv_obj_t* title_label = make_label(button, title, nullptr);
-  lv_obj_set_style_text_font(title_label, &ui_font_18, 0);
-  lv_obj_set_style_text_color(title_label, palette().text, 0);
-  lv_obj_set_pos(title_label, 18, 16);
-  lv_obj_set_size(title_label, 390, 26);
-  lv_label_set_long_mode(title_label, LV_LABEL_LONG_MODE_DOTS);
-
-  lv_obj_t* subtitle_label = make_label(button, subtitle, nullptr);
-  lv_obj_set_style_text_font(subtitle_label, &ui_font_14, 0);
-  lv_obj_set_style_text_color(subtitle_label, palette().muted, 0);
-  lv_obj_set_pos(subtitle_label, 18, 48);
-  lv_obj_set_size(subtitle_label, 400, 22);
-  lv_label_set_long_mode(subtitle_label, LV_LABEL_LONG_MODE_DOTS);
-
-  lv_obj_t* arrow = make_label(button, ">", nullptr);
-  lv_obj_set_style_text_font(arrow, &ui_font_28, 0);
-  lv_obj_set_style_text_color(arrow, palette().accent, 0);
-  lv_obj_set_pos(arrow, 414, 22);
-  lv_obj_set_size(arrow, 28, 32);
-  lv_obj_set_style_text_align(arrow, LV_TEXT_ALIGN_RIGHT, 0);
-
-  return button;
-}
 
 void set_hidden(lv_obj_t* object, bool hidden) {
   if (object == nullptr) {
@@ -71,87 +41,157 @@ void back_cb(lv_event_t*) {
   platform().requestAction(PlatformAction::SetupBack);
 }
 
+/* ----------------------------------------------------------- flex helpers */
+
+lv_obj_t* make_back_button(lv_obj_t* parent) {
+  lv_obj_t* button = lv_button_create(parent);
+  lv_obj_remove_style_all(button);
+  lv_obj_add_style(button, &theme().button_ghost, 0);
+  lv_obj_add_style(button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
+  lv_obj_set_style_shadow_width(button, 0, 0);
+  lv_obj_set_size(button, kSetupBackWidth, UI_TOUCH_MIN);
+  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(button, back_cb, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* label = make_label(button, "Назад", nullptr);
+  lv_obj_set_style_text_font(label, UI_FONT_BODY, 0);
+  set_text_role(label, UiColorRole::Muted);
+  lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_center(label);
+  return button;
+}
+
+/** Full-width choice tile: title, subtitle and a chevron. */
+lv_obj_t* make_choice_button(lv_obj_t* parent, const char* title,
+                             const char* subtitle, lv_event_cb_t callback) {
+  lv_obj_t* button = lv_button_create(parent);
+  lv_obj_remove_style_all(button);
+  lv_obj_add_style(button, &theme().button_ghost, 0);
+  lv_obj_add_style(button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
+  lv_obj_set_style_shadow_width(button, 0, 0);
+  lv_obj_set_style_pad_all(button, UI_CARD_PAD, 0);
+  lv_obj_set_style_pad_all(button, UI_CARD_PAD, LV_STATE_PRESSED);
+  lv_obj_set_size(button, LV_PCT(100), kChoiceHeight);
+  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
+  lv_obj_set_layout(button, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(button, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+
+  lv_obj_t* texts = make_flex_column(button, UI_GAP_INLINE);
+  lv_obj_set_width(texts, 0);
+  lv_obj_set_flex_grow(texts, 1);
+
+  lv_obj_t* title_label = make_label(texts, title, nullptr);
+  lv_obj_set_style_text_font(title_label, UI_FONT_BODY, 0);
+  set_text_role(title_label, UiColorRole::Text);
+  lv_obj_set_width(title_label, LV_PCT(100));
+  lv_label_set_long_mode(title_label, LV_LABEL_LONG_MODE_DOTS);
+
+  lv_obj_t* subtitle_label = make_label(texts, subtitle, nullptr);
+  lv_obj_set_style_text_font(subtitle_label, UI_FONT_CAPTION, 0);
+  set_text_role(subtitle_label, UiColorRole::Muted);
+  lv_obj_set_width(subtitle_label, LV_PCT(100));
+  lv_label_set_long_mode(subtitle_label, LV_LABEL_LONG_MODE_DOTS);
+
+  lv_obj_t* chevron = make_label(button, ">", nullptr);
+  lv_obj_set_style_text_font(chevron, UI_FONT_METRIC, 0);
+  set_text_role(chevron, UiColorRole::Accent);
+  lv_obj_set_size(chevron, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  return button;
+}
+
 }  // namespace
 
 void setup_screen_create(SetupScreen& s) {
-  lv_obj_t* screen = lv_obj_create(nullptr);
-  lv_obj_remove_style_all(screen);
-  lv_obj_add_style(screen, &theme().screen, 0);
-  remove_flags(screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_scrollbar_mode(screen, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_t* screen = ui_screen();
   s.screen = screen;
 
-  s.brand = make_label(screen, "tablo", &theme().accent18);
-  lv_obj_set_pos(s.brand, 14, 10);
+  lv_obj_t* header = make_flex_row(screen, UI_GAP);
+  lv_obj_set_size(header, LV_PCT(100), kSetupHeaderHeight);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-  s.version = make_label(screen, "", &theme().muted14);
-  lv_obj_set_pos(s.version, 376, 12);
-  lv_obj_set_size(s.version, 90, 20);
-  lv_obj_set_style_text_align(s.version, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_label_set_long_mode(s.version, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_t* brand_row = make_flex_row(header, UI_GAP_INLINE);
+  lv_obj_set_size(brand_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_align(brand_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                        LV_FLEX_ALIGN_START);
 
-  s.back_button = lv_button_create(screen);
-  lv_obj_remove_style_all(s.back_button);
-  lv_obj_add_style(s.back_button, &theme().button_ghost, 0);
-  lv_obj_add_style(s.back_button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
-  lv_obj_set_pos(s.back_button, 352, 6);
-  lv_obj_set_size(s.back_button, 114, 32);
-  lv_obj_set_style_shadow_width(s.back_button, 0, 0);
-  remove_flags(s.back_button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(s.back_button, back_cb, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t* back_label = make_label(s.back_button, "Назад", &theme().muted14);
-  lv_obj_set_size(back_label, 108, 20);
-  lv_obj_set_style_text_align(back_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(back_label);
+  s.brand = make_label(brand_row, "tablo", nullptr);
+  lv_obj_set_style_text_font(s.brand, UI_FONT_BODY, 0);
+  set_text_role(s.brand, UiColorRole::Muted);
+  lv_obj_set_size(s.brand, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
 
-  s.title = make_label(screen, "Первая настройка", &theme().text28);
-  lv_obj_set_pos(s.title, 14, 44);
-  lv_obj_set_size(s.title, 452, 38);
+  s.version = make_label(brand_row, "", nullptr);
+  lv_obj_set_style_text_font(s.version, UI_FONT_CAPTION, 0);
+  set_text_role(s.version, UiColorRole::MutedDim);
+  lv_obj_set_size(s.version, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  s.back_button = make_back_button(header);
+
+  lv_obj_t* heading = make_flex_column(screen, kHeadingGap);
+  lv_obj_set_size(heading, LV_PCT(100), kHeadingHeight);
+
+  s.title = make_label(heading, "Первая настройка", nullptr);
+  lv_obj_set_style_text_font(s.title, UI_FONT_METRIC, 0);
+  set_text_role(s.title, UiColorRole::Text);
+  lv_obj_set_size(s.title, LV_PCT(100), UI_METRIC_LINE_H);
   lv_label_set_long_mode(s.title, LV_LABEL_LONG_MODE_DOTS);
 
-  s.subtitle = make_label(screen, "Выберите способ подключения", &theme().muted14);
-  lv_obj_set_pos(s.subtitle, 14, 84);
-  lv_obj_set_size(s.subtitle, 452, 20);
+  s.subtitle = make_caption(heading, "Выберите способ подключения");
+  lv_obj_set_size(s.subtitle, LV_PCT(100), UI_CAPTION_LINE_H);
   lv_label_set_long_mode(s.subtitle, LV_LABEL_LONG_MODE_DOTS);
 
-  s.wifi_button = make_choice_button(screen, 118, "Настроить Wi-Fi",
-                                      "Точка доступа и настройка с телефона",
-                                      choose_wifi_cb);
-  s.sd_button = make_choice_button(screen, 218, "Конфиг с microSD",
-                                    "Вставьте карту с tablo-config.json",
-                                    choose_sd_cb);
+  lv_obj_t* body = make_flex_column(screen, UI_GAP);
+  lv_obj_set_width(body, LV_PCT(100));
 
-  s.info_card = make_card(screen, 12, 118, 456, 190);
+  s.wifi_button = make_choice_button(body, "Настроить Wi-Fi",
+                                     "Точка доступа и настройка с телефона",
+                                     choose_wifi_cb);
+  s.sd_button = make_choice_button(body, "Конфиг с microSD",
+                                   "Вставьте карту с tablo-config.json",
+                                   choose_sd_cb);
+
+  s.info_card = make_flex_card(body);
+  lv_obj_set_size(s.info_card, LV_PCT(100), LV_SIZE_CONTENT);
   set_hidden(s.info_card, true);
 
-  s.info_title = make_label(s.info_card, "microSD", &theme().text18);
-  lv_obj_set_pos(s.info_title, 16, 14);
-  lv_obj_set_size(s.info_title, 424, 24);
+  s.info_title = make_caption(s.info_card, "microSD");
+  lv_obj_set_size(s.info_title, LV_PCT(100), UI_CAPTION_LINE_H);
+  lv_label_set_long_mode(s.info_title, LV_LABEL_LONG_MODE_DOTS);
 
-  s.info_value = make_label(s.info_card, "", &theme().accent28);
-  lv_obj_set_pos(s.info_value, 16, 42);
-  lv_obj_set_size(s.info_value, 424, 36);
+  s.info_value = make_label(s.info_card, "", nullptr);
+  lv_obj_set_style_text_font(s.info_value, UI_FONT_METRIC, 0);
+  set_text_role(s.info_value, UiColorRole::Accent);
+  lv_obj_set_size(s.info_value, LV_PCT(100), UI_METRIC_LINE_H);
   lv_label_set_long_mode(s.info_value, LV_LABEL_LONG_MODE_DOTS);
 
-  s.info_line1 = make_label(s.info_card, "", &theme().muted14);
-  lv_obj_set_pos(s.info_line1, 16, 88);
-  lv_obj_set_size(s.info_line1, 424, 40);
+  s.info_line1 = make_label(s.info_card, "", nullptr);
+  lv_obj_set_style_text_font(s.info_line1, UI_FONT_CAPTION, 0);
+  set_text_role(s.info_line1, UiColorRole::Muted);
+  lv_obj_set_size(s.info_line1, LV_PCT(100), LV_SIZE_CONTENT);
   lv_label_set_long_mode(s.info_line1, LV_LABEL_LONG_MODE_WRAP);
 
-  s.info_line2 = make_label(s.info_card, "", &theme().muted14);
-  lv_obj_set_pos(s.info_line2, 16, 132);
-  lv_obj_set_size(s.info_line2, 424, 40);
+  s.info_line2 = make_label(s.info_card, "", nullptr);
+  lv_obj_set_style_text_font(s.info_line2, UI_FONT_CAPTION, 0);
+  set_text_role(s.info_line2, UiColorRole::Muted);
+  lv_obj_set_size(s.info_line2, LV_PCT(100), LV_SIZE_CONTENT);
   lv_label_set_long_mode(s.info_line2, LV_LABEL_LONG_MODE_WRAP);
 
-  s.status = make_label(screen, "", &theme().text14);
-  lv_obj_set_pos(s.status, 14, 326);
-  lv_obj_set_size(s.status, 452, 66);
+  ui_spacer(screen);
+
+  s.status = make_label(screen, "", nullptr);
+  lv_obj_set_style_text_font(s.status, UI_FONT_BODY, 0);
+  set_text_role(s.status, UiColorRole::Muted);
+  lv_obj_set_size(s.status, LV_PCT(100), LV_SIZE_CONTENT);
   lv_label_set_long_mode(s.status, LV_LABEL_LONG_MODE_WRAP);
 
-  s.hint = make_label(screen, "", &theme().muted14);
-  lv_obj_set_pos(s.hint, 14, 402);
-  lv_obj_set_size(s.hint, 452, 62);
+  s.hint = make_label(screen, "", nullptr);
+  lv_obj_set_style_text_font(s.hint, UI_FONT_CAPTION, 0);
+  set_text_role(s.hint, UiColorRole::MutedDim);
+  lv_obj_set_size(s.hint, LV_PCT(100), LV_SIZE_CONTENT);
   lv_label_set_long_mode(s.hint, LV_LABEL_LONG_MODE_WRAP);
 }
 

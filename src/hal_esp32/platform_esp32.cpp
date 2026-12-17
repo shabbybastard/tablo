@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "backlight.h"
 #include "core/docker.h"
@@ -12,6 +13,7 @@
 #include "core/platform.h"
 #include "core/settings_validate.h"
 #include "core/state_store.h"
+#include "flash_guard.h"
 #include "log_ring.h"
 
 namespace tablo {
@@ -34,6 +36,15 @@ class AtomicPtr {
 AtomicPtr<NvsSettings> g_settings;
 AtomicPtr<NetWorker> g_net;
 std::atomic<uint32_t> g_actions{0};
+std::mutex g_pending_mutex;
+bool g_pending_save = false;
+bool g_pending_reboot = false;
+bool g_pending_wifi = false;
+Settings g_pending_wifi_settings;
+
+void publish_deferred_wifi_error() {
+  g_state.update_wifi_status("Не удалось сохранить Wi-Fi");
+}
 
 void publish_purifier_interval(uint16_t interval_s) {
   if (g_state.snapshot().purifier_interval_s == interval_s) return;
@@ -54,7 +65,6 @@ class Esp32Platform final : public IPlatform {
     g_state.update_brightness(percent);
     apply_current_backlight();
     if (g_settings) g_settings->set_brightness(percent);
-    LOGI("ui: brightness=%u%%", static_cast<unsigned>(percent));
   }
 
   void setNightMode(bool on) override {
@@ -222,6 +232,16 @@ class Esp32Platform final : public IPlatform {
          static_cast<unsigned>(applied_interval));
   }
 
+  void setNoteEnabled(bool enabled) override {
+    if (g_settings != nullptr) {
+      g_settings->set_note_enabled(enabled);
+    }
+    const bool applied =
+        g_settings != nullptr ? g_settings->get().note_enabled : enabled;
+    g_state.update_note_enabled(applied);
+    LOGI("ui: note=%s", applied ? "on" : "off");
+  }
+
   void setDockerConfig(bool enabled, const char* url, const char* token,
                        uint16_t interval_s) override {
     if (g_settings == nullptr) return;
@@ -239,13 +259,14 @@ class Esp32Platform final : public IPlatform {
     info.interval_s = settings.docker_interval_s;
     std::snprintf(info.url, sizeof(info.url), "%s", settings.docker_url);
     info.token_set = settings.docker_token[0] != '\0';
-    const uint8_t selected_count = settings.docker_selected_count < 5
-                                       ? settings.docker_selected_count
-                                       : 5;
+    const uint8_t selected_count =
+        settings.docker_selected_count < kMaxDockerSelected
+            ? settings.docker_selected_count
+            : static_cast<uint8_t>(kMaxDockerSelected);
     info.selected_count = selected_count;
     for (uint8_t i = 0; i < selected_count; ++i) {
       std::snprintf(info.selected[i], sizeof(info.selected[i]), "%s",
-                    settings.docker_selected[i]);
+                    docker_selected_at(settings, i));
     }
     if (reset || !info.valid) {
       set_config_status(info.status, sizeof(info.status), info.enabled,
@@ -263,12 +284,13 @@ class Esp32Platform final : public IPlatform {
     if (g_settings == nullptr) return;
     g_settings->set_docker_selection(names, count);
     const Settings settings = g_settings->get();
-    const uint8_t selected_count = settings.docker_selected_count < 5
-                                       ? settings.docker_selected_count
-                                       : 5;
-    const char* selected[5] = {};
+    const uint8_t selected_count =
+        settings.docker_selected_count < kMaxDockerSelected
+            ? settings.docker_selected_count
+            : static_cast<uint8_t>(kMaxDockerSelected);
+    const char* selected[kMaxDockerSelected] = {};
     for (uint8_t i = 0; i < selected_count; ++i) {
-      selected[i] = settings.docker_selected[i];
+      selected[i] = docker_selected_at(settings, i);
     }
     DockerInfo info = g_state.snapshot().docker;
     docker_apply_selection(info, selected, selected_count);
@@ -359,31 +381,36 @@ class Esp32Platform final : public IPlatform {
         g_settings->clear_opencode_token();
         break;
     }
-    if (!g_settings->save_current()) {
-      LOGW("ui: secret removal not persisted yet");
+    {
+      std::lock_guard<std::mutex> lock(g_pending_mutex);
+      g_pending_save = true;
     }
-    const Settings settings = g_settings->get();
     if (target == SecretTarget::Purifier) {
       ExternalInfo info = g_state.snapshot().external;
       info.enabled = false;
       info.token_set = false;
       info.configured = false;
+      info.valid = false;
+      info.online = false;
       std::snprintf(info.status, sizeof(info.status), "Выключено");
       g_state.update_external(info);
+      if (g_net != nullptr) g_net->reset_external_session();
     } else if (target == SecretTarget::Docker) {
       DockerInfo info = g_state.snapshot().docker;
       info.token_set = false;
       g_state.update_docker(info);
+      if (g_net != nullptr) g_net->request_docker_refresh();
     } else if (target == SecretTarget::Transmission) {
       TransmissionInfo info = g_state.snapshot().transmission;
       info.password_set = false;
       g_state.update_transmission(info);
+      if (g_net != nullptr) g_net->request_transmission_refresh();
     } else {
       OpenCodeInfo info = g_state.snapshot().opencode;
       info.token_set = false;
       g_state.update_opencode(info);
+      if (g_net != nullptr) g_net->request_opencode_refresh();
     }
-    (void)settings;
     LOGI("ui: secret cleared");
   }
 
@@ -401,18 +428,26 @@ class Esp32Platform final : public IPlatform {
 
   void connectWifi(const char* ssid, const char* password) override {
     if (!g_settings || ssid == nullptr || ssid[0] == '\0') return;
-    Settings settings = g_settings->get();
-    snprintf(settings.wifi_ssid, sizeof(settings.wifi_ssid), "%s", ssid);
-    snprintf(settings.wifi_password, sizeof(settings.wifi_password), "%s",
-             password != nullptr ? password : "");
-    if (!g_settings->save_checked(settings)) {
-      g_state.update_wifi_status("Не удалось сохранить Wi-Fi");
-      LOGE("ui: failed to save Wi-Fi credentials");
+    Settings next = g_settings->get();
+    const int ssid_len =
+        std::snprintf(next.wifi_ssid, sizeof(next.wifi_ssid), "%s", ssid);
+    const int pass_len = std::snprintf(
+        next.wifi_password, sizeof(next.wifi_password), "%s",
+        password != nullptr ? password : "");
+    if (ssid_len < 0 || ssid_len >= static_cast<int>(sizeof(next.wifi_ssid)) ||
+        pass_len < 0 ||
+        pass_len >= static_cast<int>(sizeof(next.wifi_password))) {
+      g_state.update_wifi_status("Слишком длинный SSID или пароль");
+      LOGE("ui: wifi credentials too long");
       return;
     }
+    {
+      std::lock_guard<std::mutex> lock(g_pending_mutex);
+      g_pending_wifi_settings = next;
+      g_pending_wifi = true;
+    }
     g_state.update_wifi_identity(ssid, "Сохранено, перезагрузка...");
-    LOGI("ui: wifi credentials saved for '%s', rebooting", ssid);
-    reboot();
+    LOGI("ui: wifi credentials queued for '%s'", ssid);
   }
 
   void checkForUpdates() override {
@@ -427,13 +462,9 @@ class Esp32Platform final : public IPlatform {
   }
 
   void reboot() override {
-    LOGI("ui: reboot requested");
-    if (g_settings != nullptr && !g_settings->save_current()) {
-      LOGE("ui: reboot cancelled, settings save failed");
-      return;
-    }
-    delay(150);
-    ESP.restart();
+    LOGI("ui: reboot queued");
+    std::lock_guard<std::mutex> lock(g_pending_mutex);
+    g_pending_reboot = true;
   }
 
   void requestAction(PlatformAction action) override {
@@ -447,6 +478,111 @@ Esp32Platform& instance() {
   return p;
 }
 }  // namespace
+
+void platform_process_deferred() {
+  if (flash_busy()) return;  // keep all deferred flash work for after OTA
+  bool do_wifi = false;
+  bool do_save = false;
+  bool do_reboot = false;
+  Settings wifi_settings;
+  {
+    std::lock_guard<std::mutex> lock(g_pending_mutex);
+    do_wifi = g_pending_wifi;
+    if (do_wifi) {
+      wifi_settings = g_pending_wifi_settings;
+    } else {
+      do_save = g_pending_save;
+      g_pending_save = false;
+      do_reboot = g_pending_reboot;
+    }
+  }
+  if (do_wifi) {
+    if (flash_busy()) return;  // keep pending; retry once OTA releases flash
+    if (g_settings == nullptr) {
+      publish_deferred_wifi_error();
+      LOGE("ui: failed to save Wi-Fi credentials (settings unavailable)");
+      return;
+    }
+    if (g_settings->migration_deferred()) {
+      // PENDING_VERIFY OTA still defers the NVS migration write. Keep the
+      // queued credentials and save after ota_confirm_pending().
+      return;
+    }
+    const NvsSettings::SaveStatus status =
+        g_settings->save_wifi_credentials(wifi_settings.wifi_ssid,
+                                          wifi_settings.wifi_password);
+    if (status == NvsSettings::SaveStatus::Deferred ||
+        status == NvsSettings::SaveStatus::FlashBusy) {
+      // Transient flash/OTA state: keep pending and retry on the next loop.
+      return;
+    }
+    if (status != NvsSettings::SaveStatus::Ok) {
+      bool newer_pending = false;
+      {
+        std::lock_guard<std::mutex> lock(g_pending_mutex);
+        newer_pending =
+            g_pending_wifi &&
+            (std::strcmp(g_pending_wifi_settings.wifi_ssid,
+                         wifi_settings.wifi_ssid) != 0 ||
+             std::strcmp(g_pending_wifi_settings.wifi_password,
+                         wifi_settings.wifi_password) != 0);
+        if (!newer_pending) g_pending_wifi = false;
+      }
+      if (!newer_pending) publish_deferred_wifi_error();
+      LOGE("ui: failed to save Wi-Fi credentials");
+      return;
+    }
+    bool newer_pending = false;
+    {
+      std::lock_guard<std::mutex> lock(g_pending_mutex);
+      // Keep a newer request queued if the UI changed credentials meanwhile.
+      if (g_pending_wifi) {
+        if (std::strcmp(g_pending_wifi_settings.wifi_ssid,
+                        wifi_settings.wifi_ssid) == 0 &&
+            std::strcmp(g_pending_wifi_settings.wifi_password,
+                        wifi_settings.wifi_password) == 0) {
+          g_pending_wifi = false;
+        } else {
+          newer_pending = true;
+        }
+      }
+    }
+    if (newer_pending) {
+      // Save the latest credentials on the next main-loop iteration instead
+      // of rebooting with a stale request still queued.
+      return;
+    }
+    LOGI("ui: wifi credentials saved, rebooting");
+    delay(150);
+    ESP.restart();
+    return;
+  }
+  if (do_reboot && g_settings != nullptr && g_settings->migration_deferred()) {
+    // Keep the queued reboot until the pending OTA image confirms and flushes
+    // the deferred NVS migration instead of retrying/logging every loop.
+    return;
+  }
+  if (do_save && g_settings != nullptr) {
+    if (!g_settings->save_current()) {
+      LOGW("ui: deferred settings save failed");
+    }
+  }
+  if (do_reboot) {
+    if (g_settings != nullptr && !g_settings->save_current()) {
+      // Keep the request pending so the next loop retries once flash is free.
+      std::lock_guard<std::mutex> lock(g_pending_mutex);
+      g_pending_reboot = true;
+      LOGE("ui: reboot deferred, settings save failed");
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_pending_mutex);
+      g_pending_reboot = false;
+    }
+    delay(150);
+    ESP.restart();
+  }
+}
 
 IPlatform& platform() { return instance(); }
 

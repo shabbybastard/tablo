@@ -8,6 +8,7 @@
 #include "core/docker.h"
 #include "core/json.h"
 #include "core/miio.h"
+#include "core/settings.h"
 #include "core/state_store.h"
 #include "core/version.h"
 
@@ -76,10 +77,10 @@ bool valid_url(const char* url) {
 void fill_docker_sample(DockerInfo& docker, uint32_t uptime_s) {
   docker.valid = true;
   docker.online = true;
-  docker.running = 5;
-  const char* const names[5] = {"nextcloud", "immich", "traefik", "grafana",
-                                "vaultwarden"};
-  docker.available_count = 5;
+  docker.running = 6;
+  const char* const names[6] = {"nextcloud", "immich", "traefik",
+                                "grafana", "vaultwarden", "paperless"};
+  docker.available_count = 6;
   for (size_t i = 0; i < kMaxDockerContainers; ++i) {
     std::snprintf(docker.available[i].name,
                   sizeof(docker.available[i].name), "%s", names[i]);
@@ -175,12 +176,30 @@ bool MockProvider::refresh(AppState& state) {
   std::snprintf(state.wifi_status, sizeof(state.wifi_status), "%s",
                 wifi_status);
   state.uptime_s = 3720U + tick_count_ / 4U;
+  if (freshness_mode_ >= 0) {
+    const uint32_t age = freshness_mode_ == 0 ? 5U
+                        : freshness_mode_ == 1 ? 300U
+                                               : 3700U;
+    auto stamp = [&](uint32_t& updated, bool valid) {
+      if (valid) updated = state.uptime_s > age ? state.uptime_s - age : 0;
+    };
+    stamp(state.weather.updated_uptime_s, state.weather.valid);
+    stamp(state.external.updated_uptime_s, state.external.valid);
+    stamp(state.docker.updated_uptime_s, state.docker.valid);
+    stamp(state.transmission.updated_uptime_s, state.transmission.valid);
+    stamp(state.opencode.updated_uptime_s, state.opencode.valid);
+  }
   state.cpu_mhz = 240;
   state.flash_used = 1887184;
   state.flash_total = 6225152;
   state.ram_free = 182U * 1024U;
   state.ram_total = 320U * 1024U;
   return loaded_;
+}
+
+void MockProvider::setFreshnessMode(int mode) {
+  if (mode < 0 || mode > 2) mode = 0;
+  freshness_mode_ = mode;
 }
 
 void MockProvider::requestUpdateCheck() {
@@ -273,6 +292,11 @@ void MockProvider::setPurifierInterval(uint16_t interval_s) {
 void MockProvider::setRotation(bool enabled, uint16_t interval_s) {
   state_.rotation_enabled = enabled;
   state_.rotation_interval_s = interval_s;
+  g_state.set(state_);
+}
+
+void MockProvider::setNoteEnabled(bool enabled) {
+  state_.note_enabled = enabled;
   g_state.set(state_);
 }
 
@@ -528,8 +552,8 @@ bool MockProvider::load(const char* mock_path) {
   docker.running = static_cast<uint8_t>(
       clamp_value<long>(get_long(doc, "docker.running"), 0, 255));
   docker.resources_valid = get_bool(doc, "docker.resources_valid");
-  docker.cpu_pct = static_cast<uint8_t>(
-      clamp_value<long>(get_long(doc, "docker.cpu_pct"), 0, 100));
+  docker.cpu_pct = static_cast<uint16_t>(
+      clamp_value<long>(get_long(doc, "docker.cpu_pct"), 0, 65535));
   docker.ram_pct = static_cast<uint8_t>(
       clamp_value<long>(get_long(doc, "docker.ram_pct"), 0, 100));
   docker.updated_uptime_s = static_cast<uint32_t>(
@@ -553,13 +577,16 @@ bool MockProvider::load(const char* mock_path) {
   const int selected_count = doc.array_size("docker.selected");
   docker.selected_count =
       selected_count > 0
-          ? static_cast<uint8_t>(selected_count < 5 ? selected_count : 5)
+          ? static_cast<uint8_t>(
+                selected_count < static_cast<int>(kMaxDockerSelected)
+                    ? selected_count
+                    : static_cast<int>(kMaxDockerSelected))
           : 0;
   for (uint8_t i = 0; i < docker.selected_count; ++i) {
     doc.get_string_element("docker.selected", i, docker.selected[i],
                            sizeof(docker.selected[i]));
   }
-  const char* selected[5] = {};
+  const char* selected[kMaxDockerSelected] = {};
   for (uint8_t i = 0; i < docker.selected_count; ++i) {
     selected[i] = docker.selected[i];
   }
@@ -616,6 +643,7 @@ bool MockProvider::load(const char* mock_path) {
   read_string(doc, "opencode.overall", opencode.overall,
               sizeof(opencode.overall));
   opencode.stale = get_bool(doc, "opencode.stale");
+  opencode.peak = get_bool(doc, "opencode.peak");
   read_string(doc, "opencode.components.inference", opencode.components[0],
               sizeof(opencode.components[0]));
   read_string(doc, "opencode.components.go", opencode.components[1],
@@ -641,6 +669,7 @@ bool MockProvider::load(const char* mock_path) {
   state_.purifier_interval_s = static_cast<uint16_t>(
       clamp_value<long>(get_long(doc, "purifier_interval_s", 300), 0, 65535));
   state_.rotation_enabled = get_bool(doc, "rotation_enabled", true);
+  state_.note_enabled = get_bool(doc, "note_enabled", true);
   state_.rotation_interval_s = static_cast<uint16_t>(
       clamp_value<long>(get_long(doc, "rotation_interval_s", 30), 0, 65535));
 
@@ -814,6 +843,7 @@ void MockProvider::applyFallback() {
 
   state_.purifier_interval_s = 300;
   state_.rotation_enabled = true;
+  state_.note_enabled = true;
   state_.rotation_interval_s = 30;
 
   DockerInfo& docker = state_.docker;

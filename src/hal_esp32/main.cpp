@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_ota_ops.h>
+#include <esp_random.h>
 #include <esp_psram.h>
 
 #include <cstdio>
@@ -17,12 +18,14 @@
 #include "display.h"
 #include "log_ring.h"
 #include "net_worker.h"
+#include "ota_github.h"
 #include "platform_esp32.h"
 #include "qemu.h"
 #include "render.h"
 #include "sd_config.h"
 #include "settings_nvs.h"
 #include "setup_flow.h"
+#include "state_sync.h"
 #include "touch.h"
 #include "ui/ui.h"
 #include "watchdog.h"
@@ -41,6 +44,8 @@ tablo::NetWorker* g_net = nullptr;
 tablo::WifiManager* g_wifi = nullptr;
 tablo::SdConfigService* g_sd = nullptr;
 bool g_stable_announced = false;
+bool g_ota_confirmed = false;
+uint32_t g_ota_confirm_retry_ms = 0;
 uint32_t g_ready_ms = 0;
 
 tablo::Settings g_pending_sd;
@@ -60,31 +65,72 @@ void copy_text(char* dst, size_t cap, const char* src) {
   tablo::backlight_init();
   tablo::backlight_set(0);
 
+  tablo::Settings web_settings = settings.get();
+  bool rescue_credentials = tablo::settings_need_setup(web_settings) ||
+                            std::strcmp(web_settings.admin_password, "change-me") == 0;
+  if (rescue_credentials) {
+    // Never expose the recovery web UI on :81 with the well-known default
+    // credentials. Generate a one-time password shown on the display and UART.
+    uint8_t random_bytes[5] = {};
+    esp_fill_random(random_bytes, sizeof(random_bytes));
+    std::snprintf(web_settings.admin_user, sizeof(web_settings.admin_user),
+                  "rescue");
+    web_settings.admin_password[0] = '\0';
+    for (size_t i = 0; i < sizeof(random_bytes); ++i) {
+      const size_t at = i * 2;
+      std::snprintf(web_settings.admin_password + at,
+                    sizeof(web_settings.admin_password) - at, "%02x",
+                    random_bytes[i]);
+    }
+  }
+
   tablo::WifiManager wifi(settings);
   wifi.begin_rescue();
 
   // Recovery web lives on :81, so the captive portal on :80 cannot block it.
-  tablo::WebServerService web(settings, 81);
+  tablo::WebServerService web(settings, 81, &web_settings);
   web.begin(true);
+
+  char auth_line[64] = {};
+  if (rescue_credentials) {
+    std::snprintf(auth_line, sizeof(auth_line), "web %s / %s",
+                  web_settings.admin_user, web_settings.admin_password);
+  } else {
+    std::snprintf(auth_line, sizeof(auth_line), "web: %s",
+                  web_settings.admin_user);
+  }
 
   const bool display_ok = tablo::display_begin();
   tablo::backlight_set(display_ok ? 20 : 0);
   if (display_ok) {
     if (wifi.portal_active()) {
-      tablo::display_show_message("RESCUE MODE", wifi.ap_name(),
-                                  wifi.ap_password());
+      tablo::display_show_message(wifi.ap_name(), wifi.ap_password(),
+                                  auth_line);
     } else {
       char url[64];
       const String ip = wifi.connected() ? wifi.ip() : WiFi.softAPIP().toString();
       std::snprintf(url, sizeof(url), "http://%s:81/update", ip.c_str());
-      tablo::display_show_message("RESCUE MODE", url, "logs: /logs");
+      tablo::display_show_message("RESCUE MODE", url, auth_line);
     }
-  } else if (wifi.portal_active()) {
-    // With a dead display the only way to join the rescue AP is the UART.
-    Serial.printf("[rescue] AP %s password %s\n", wifi.ap_name(),
-                  wifi.ap_password());
+  }
+  if (rescue_credentials) {
+    Serial.printf("[rescue] web user %s password %s\n",
+                  web_settings.admin_user, web_settings.admin_password);
+  } else {
+    Serial.printf("[rescue] web user %s (existing password)\n",
+                  web_settings.admin_user);
+  }
+  if (!display_ok) {
+    if (wifi.portal_active()) {
+      // With a dead display the only way to join the rescue AP is the UART.
+      Serial.printf("[rescue] AP %s password %s\n", wifi.ap_name(),
+                    wifi.ap_password());
+    } else if (wifi.connected()) {
+      Serial.printf("[rescue] http://%s:81/update\n", wifi.ip().c_str());
+    }
   }
   while (true) {
+    watchdog_kick(tablo::WatchdogTask::Main);
     wifi.loop();
     web.loop();
     delay(10);
@@ -112,86 +158,7 @@ void fill_initial_state(const tablo::Settings& settings) {
   }
   copy_text(state.fw_version, sizeof(state.fw_version), tablo::kFwVersion);
   copy_text(state.note, sizeof(state.note), settings.note);
-  state.rotation_enabled = settings.rotation_enabled;
-  state.rotation_interval_s = settings.rotation_interval_s;
-  state.purifier_interval_s = settings.purifier_interval_s;
-
-  state.external.enabled = settings.purifier_enabled;
-  copy_text(state.external.ip, sizeof(state.external.ip),
-            settings.purifier_ip);
-  state.external.token_set = settings.purifier_token[0] != '\0';
-  uint8_t token[tablo::kMiioTokenBytes] = {};
-  state.external.configured =
-      tablo::miio_valid_ipv4(settings.purifier_ip) &&
-      tablo::miio_parse_token(settings.purifier_token, token);
-  if (!state.external.enabled) {
-    snprintf(state.external.status, sizeof(state.external.status), "Выключено");
-  } else if (!state.external.configured) {
-    snprintf(state.external.status, sizeof(state.external.status),
-             "Не настроено");
-  } else {
-    snprintf(state.external.status, sizeof(state.external.status),
-             "Ожидание опроса");
-  }
-
-  state.docker.enabled = settings.docker_enabled;
-  copy_text(state.docker.url, sizeof(state.docker.url), settings.docker_url);
-  state.docker.token_set = settings.docker_token[0] != '\0';
-  state.docker.interval_s = settings.docker_interval_s;
-  const uint8_t selected_count =
-      settings.docker_selected_count < 5 ? settings.docker_selected_count : 5;
-  state.docker.selected_count = selected_count;
-  for (uint8_t i = 0; i < selected_count; ++i) {
-    copy_text(state.docker.selected[i], sizeof(state.docker.selected[i]),
-              settings.docker_selected[i]);
-  }
-  state.docker.configured =
-      tablo::settings_valid_url(settings.docker_url);
-  if (!state.docker.enabled) {
-    snprintf(state.docker.status, sizeof(state.docker.status), "Выключено");
-  } else if (!state.docker.configured) {
-    snprintf(state.docker.status, sizeof(state.docker.status), "Не настроено");
-  } else {
-    snprintf(state.docker.status, sizeof(state.docker.status),
-             "Ожидание опроса");
-  }
-
-  state.transmission.enabled = settings.transmission_enabled;
-  copy_text(state.transmission.url, sizeof(state.transmission.url),
-            settings.transmission_url);
-  copy_text(state.transmission.user, sizeof(state.transmission.user),
-            settings.transmission_user);
-  state.transmission.password_set = settings.transmission_password[0] != '\0';
-  state.transmission.interval_s = settings.transmission_interval_s;
-  state.transmission.configured =
-      tablo::settings_valid_url(settings.transmission_url);
-  if (!state.transmission.enabled) {
-    snprintf(state.transmission.status, sizeof(state.transmission.status),
-             "Выключено");
-  } else if (!state.transmission.configured) {
-    snprintf(state.transmission.status, sizeof(state.transmission.status),
-             "Не настроено");
-  } else {
-    snprintf(state.transmission.status, sizeof(state.transmission.status),
-             "Ожидание опроса");
-  }
-
-  state.opencode.enabled = settings.opencode_enabled;
-  copy_text(state.opencode.url, sizeof(state.opencode.url),
-            settings.opencode_url);
-  state.opencode.token_set = settings.opencode_token[0] != '\0';
-  state.opencode.interval_s = settings.opencode_interval_s;
-  state.opencode.configured =
-      tablo::settings_valid_url(settings.opencode_url);
-  if (!state.opencode.enabled) {
-    snprintf(state.opencode.status, sizeof(state.opencode.status), "Выключено");
-  } else if (!state.opencode.configured) {
-    snprintf(state.opencode.status, sizeof(state.opencode.status),
-             "Не настроено");
-  } else {
-    snprintf(state.opencode.status, sizeof(state.opencode.status),
-             "Ожидание опроса");
-  }
+  tablo::apply_settings_to_state(settings, state);
 
   state.ota.checked = false;
   snprintf(state.ota.status, sizeof(state.ota.status), "Проверка при подключении");
@@ -334,11 +301,16 @@ void setup() {
   LOGI("tablo %s boot", tablo::kFwVersion);
 
   tablo::boot_guard_begin();
-  if (!g_settings.begin()) {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t running_ota_state = ESP_OTA_IMG_UNDEFINED;
+  const bool ota_pending_verify =
+      running != nullptr &&
+      esp_ota_get_state_partition(running, &running_ota_state) == ESP_OK &&
+      running_ota_state == ESP_OTA_IMG_PENDING_VERIFY;
+  if (!g_settings.begin(ota_pending_verify)) {
     LOGE("settings: NVS init failed, using defaults");
   }
 
-  const esp_partition_t* running = esp_ota_get_running_partition();
   if (running != nullptr) {
     LOGI("boot: running from %s at 0x%06lx", running->label,
          static_cast<unsigned long>(running->address));
@@ -356,6 +328,8 @@ void setup() {
   if (tablo::qemu_detected()) {
     LOGI("boot: Espressif QEMU esp32s3 machine detected");
   }
+
+  tablo::watchdog_begin();
 
   if (tablo::boot_guard_in_rescue()) {
     rescue_mode(g_settings);
@@ -440,7 +414,6 @@ void setup() {
   }
 
   g_ready_ms = millis();
-  tablo::watchdog_begin();
   LOGI("boot: services started");
 }
 
@@ -449,19 +422,16 @@ void loop() {
   if (!g_stable_announced && g_ready_ms != 0 &&
       static_cast<uint32_t>(millis() - g_ready_ms) > 10000U) {
     tablo::boot_guard_mark_stable();
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
-    if (running != nullptr &&
-        esp_ota_get_state_partition(running, &ota_state) == ESP_OK &&
-        ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-      const esp_err_t result = esp_ota_mark_app_valid_cancel_rollback();
-      if (result == ESP_OK) {
-        LOGI("ota: image confirmed after 10 s self-test");
-      } else {
-        LOGE("ota: failed to confirm image (%d)", static_cast<int>(result));
-      }
-    }
     g_stable_announced = true;
+    g_ota_confirm_retry_ms = 0;
+  }
+  if (g_stable_announced && !g_ota_confirmed &&
+      (g_ota_confirm_retry_ms == 0 ||
+       static_cast<int32_t>(millis() - g_ota_confirm_retry_ms) >= 0)) {
+    g_ota_confirm_retry_ms = millis() + 2000U;
+    if (tablo::ota_confirm_pending(g_settings)) {
+      g_ota_confirmed = true;
+    }
   }
   static uint32_t last_system_ms = 0;
   if (millis() - last_system_ms >= 1000U) {
@@ -475,5 +445,6 @@ void loop() {
   g_settings.tick();
   poll_runtime_sd();
   handle_ui_actions();
+  tablo::platform_process_deferred();
   delay(200);
 }

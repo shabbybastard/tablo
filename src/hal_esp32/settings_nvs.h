@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Preferences.h>
+
+#include <cstdint>
 #include <mutex>
 
 #include "core/settings.h"
@@ -9,12 +11,39 @@ namespace tablo {
 
 class NvsSettings : public ISettingsStore {
  public:
-  bool begin();
+  /**
+   * Load settings. When `defer_migration_write` is true (running a freshly
+   * installed OTA image that is still PENDING_VERIFY), a needed migration is
+   * kept in memory and written only after confirm_migration(), so a rollback
+   * to the previous firmware still finds the old blob.
+   */
+  bool begin(bool defer_migration_write = false);
+
+  /** Persist a migration deferred by begin(true). */
+  bool confirm_migration();
   Settings get() const override;
   void save(const Settings& settings) override;
 
+  /** Result of save_checked_status(), distinguishing retryable flash/OTA states. */
+  enum class SaveStatus : uint8_t {
+    Ok,
+    Invalid,
+    Deferred,
+    FlashBusy,
+    WriteFailed,
+  };
+
+  /** Save and report the exact failure reason. */
+  SaveStatus save_checked_status(const Settings& settings);
+
   /** Save and report whether every NVS key was committed. */
   bool save_checked(const Settings& settings);
+
+  /** Save queued Wi-Fi credentials over the latest in-memory settings. */
+  SaveStatus save_wifi_credentials(const char* ssid, const char* password);
+
+  /** True while a PENDING_VERIFY OTA image defers the migration write. */
+  bool migration_deferred() const;
 
   /** Commit the current in-memory settings under one mutex. */
   bool save_current();
@@ -31,6 +60,7 @@ class NvsSettings : public ISettingsStore {
   void set_weather_enabled(bool enabled);
   void set_external(bool enabled, const char* ip, const char* token);
   void set_rotation(bool enabled, uint16_t interval_s);
+  void set_note_enabled(bool enabled);
   void set_purifier_interval(uint16_t interval_s);
   void set_docker(bool enabled, const char* url, const char* token,
                   uint16_t interval_s);
@@ -53,8 +83,8 @@ class NvsSettings : public ISettingsStore {
  private:
   void load_locked();
   void load_legacy_locked();
-  bool write_blob_locked();
-  bool save_checked_locked(const Settings& settings);
+  SaveStatus write_blob_locked();
+  SaveStatus save_checked_locked(const Settings& settings);
   void mark_dirty_locked();
 
   mutable std::mutex mutex_;
@@ -65,6 +95,7 @@ class NvsSettings : public ISettingsStore {
   uint32_t generation_ = 0;
   bool ready_ = false;
   bool migrated_ = false;
+  bool migration_deferred_ = false;
   bool sd_hash_valid_ = false;
   uint32_t sd_hash_ = 0;
 };

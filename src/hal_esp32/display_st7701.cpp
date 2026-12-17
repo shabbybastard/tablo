@@ -323,6 +323,5 @@ lv_display_t* display_lvgl_create() {
   return s_lv_display;
 }
 
-bool display_lvgl_active() { return s_lvgl_active; }
 
 }  // namespace tablo

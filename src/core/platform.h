@@ -43,6 +43,7 @@ class IPlatform {
   virtual void requestExternalRefresh() = 0;
   virtual void setPurifierInterval(uint16_t interval_s) = 0;
   virtual void setRotation(bool enabled, uint16_t interval_s) = 0;
+  virtual void setNoteEnabled(bool enabled) = 0;
   virtual void setDockerConfig(bool enabled, const char* url,
                                const char* token, uint16_t interval_s) = 0;
   virtual void setDockerSelection(const char* const* names,

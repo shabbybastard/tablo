@@ -13,6 +13,7 @@ extern "C" {
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "log_ring.h"
 
@@ -52,6 +53,9 @@ struct DnsRequest {
 
 DnsRequest s_dns_requests[kDnsSlots];
 QueueHandle_t s_dns_queue = nullptr;
+std::mutex g_dns_init_mutex;
+bool g_dns_ready = false;
+std::mutex g_ping_mutex;
 
 void dns_task(void*) {
   while (true) {
@@ -80,26 +84,50 @@ void dns_task(void*) {
   }
 }
 
-bool resolve_ipv4(const char* host, ip4_addr_t& out) {
-  if (!host || host[0] == '\0') return false;
-  if (s_dns_queue == nullptr) {
-    s_dns_queue = xQueueCreate(kDnsSlots, sizeof(DnsRequest*));
-    if (s_dns_queue == nullptr) return false;
-    if (xTaskCreatePinnedToCore(dns_task, "dns", 4096, nullptr, 1, nullptr,
-                                0) != pdPASS) {
-      vQueueDelete(s_dns_queue);
-      s_dns_queue = nullptr;
+bool ensure_dns_worker() {
+  std::lock_guard<std::mutex> lock(g_dns_init_mutex);
+  if (g_dns_ready) return true;
+
+  QueueHandle_t queue = xQueueCreate(kDnsSlots, sizeof(DnsRequest*));
+  if (queue == nullptr) return false;
+
+  SemaphoreHandle_t semaphores[kDnsSlots] = {};
+  for (size_t i = 0; i < kDnsSlots; ++i) {
+    semaphores[i] = xSemaphoreCreateBinary();
+    if (semaphores[i] == nullptr) {
+      for (size_t j = 0; j < i; ++j) vSemaphoreDelete(semaphores[j]);
+      vQueueDelete(queue);
       return false;
     }
-    for (auto& request : s_dns_requests) {
-      request.done = xSemaphoreCreateBinary();
-      if (request.done == nullptr) {
-        vQueueDelete(s_dns_queue);
-        s_dns_queue = nullptr;
-        return false;
-      }
-    }
   }
+
+  // Publish all primitives before the worker can run, and start the task only
+  // after every allocation has succeeded. Roll back only on task-creation
+  // failure, before any other task can enqueue work.
+  s_dns_queue = queue;
+  for (size_t i = 0; i < kDnsSlots; ++i) {
+    s_dns_requests[i].done = semaphores[i];
+    s_dns_requests[i].ok = false;
+    s_dns_requests[i].in_use.store(false, std::memory_order_release);
+    s_dns_requests[i].completed.store(false, std::memory_order_release);
+  }
+  if (xTaskCreatePinnedToCore(dns_task, "dns", 4096, nullptr, 1, nullptr,
+                              0) != pdPASS) {
+    s_dns_queue = nullptr;
+    for (size_t i = 0; i < kDnsSlots; ++i) {
+      s_dns_requests[i].done = nullptr;
+      vSemaphoreDelete(semaphores[i]);
+    }
+    vQueueDelete(queue);
+    return false;
+  }
+  g_dns_ready = true;
+  return true;
+}
+
+bool resolve_ipv4(const char* host, ip4_addr_t& out) {
+  if (!host || host[0] == '\0') return false;
+  if (!ensure_dns_worker()) return false;
 
   DnsRequest* request = nullptr;
   for (auto& slot : s_dns_requests) {
@@ -117,7 +145,12 @@ bool resolve_ipv4(const char* host, ip4_addr_t& out) {
   while (xSemaphoreTake(request->done, 0) == pdTRUE) {
   }
   request->completed.store(false, std::memory_order_release);
-  std::snprintf(request->host, sizeof(request->host), "%s", host);
+  const int written =
+      std::snprintf(request->host, sizeof(request->host), "%s", host);
+  if (written < 0 || written >= static_cast<int>(sizeof(request->host))) {
+    request->in_use.store(false, std::memory_order_release);
+    return false;
+  }
   request->ok = false;
   request->addr = ip4_addr_t{};
   if (xQueueSend(s_dns_queue, &request, pdMS_TO_TICKS(500)) != pdTRUE) {
@@ -141,6 +174,9 @@ bool ping_host(const char* host, uint16_t& rtt_ms, uint32_t timeout_ms) {
   rtt_ms = 0;
   if (!host || host[0] == '\0') return false;
 
+  // Serialize the whole ICMP exchange so the single static callback state and
+  // semaphore cannot be observed by two callers at once.
+  std::lock_guard<std::mutex> lock(g_ping_mutex);
   ip4_addr_t ip = {};
   if (!resolve_ipv4(host, ip)) {
     LOGW("ping: cannot resolve %s", host);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "core/date_format.h"
@@ -59,7 +60,8 @@ struct Settings {
   char opencode_token[64] = "";
   uint16_t opencode_interval_s = 60;
 
-  /* Docker dashboard selection. */
+  /* Docker dashboard selection. The first five slots keep the v4 layout;
+   * the sixth slot is appended after all legacy fields (settings blob v5). */
   uint8_t docker_selected_count = 0;
   char docker_selected[5][32] = {};
 
@@ -69,7 +71,26 @@ struct Settings {
 
   /* Internal migration marker: 2 means brightness uses the 0..100 scale. */
   uint8_t brightness_scale = 2;
+
+  /* Show the user note on the clock screen (settings blob v5). */
+  bool note_enabled = true;
+
+  /* Sixth Docker selection slot, appended in settings blob v5. */
+  char docker_selected_extra[32] = {};
 };
+
+/** Bounds-checked access to the six Docker selection slots (5 legacy + 1 v5). */
+inline const char* docker_selected_at(const Settings& settings, size_t index) {
+  if (index < 5) return settings.docker_selected[index];
+  if (index == 5) return settings.docker_selected_extra;
+  return "";
+}
+
+inline char* docker_selected_at(Settings& settings, size_t index) {
+  if (index < 5) return settings.docker_selected[index];
+  if (index == 5) return settings.docker_selected_extra;
+  return nullptr;
+}
 
 /** Defaults built from include/secrets.h when present, otherwise placeholders. */
 Settings default_settings();

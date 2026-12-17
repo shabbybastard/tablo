@@ -44,8 +44,10 @@
 считается равным `1`. Неизвестные ключи игнорируются. Файл
 **полностью заменяет** настройки: отсутствующий ключ = значение по умолчанию,
 пустая строка = пустое значение. Исключение — секреты (`purifier_token`,
-`docker_token`, `transmission_password`, `opencode_token`): пустая строка
-оставляет уже сохранённый секрет, как и в веб-форме. Все строки в UTF-8, без
+`docker_token`, `transmission_password`, `opencode_token`): присутствующая
+пустая строка оставляет уже сохранённый секрет, отсутствующий ключ сбрасывает
+его. Если меняете URL или пользователя Transmission, указывайте новый секрет
+явно — старый не должен уходить на другой адрес. Все строки в UTF-8, без
 управляющих символов.
 
 | Ключ | Тип | Обязателен | Примечание |
@@ -69,11 +71,12 @@
 | `purifier_interval_s` | integer | нет | 60…3600, по умолчанию 300 |
 | `rotation_enabled` | bool | нет | автопереключение главных экранов |
 | `rotation_interval_s` | integer | нет | 10…300, по умолчанию 30 |
+| `note_enabled` | bool | нет | показывать заметку на экране часов (по умолчанию `true`) |
 | `docker_enabled` | bool | нет | показывать Docker-контейнеры |
 | `docker_url` | string | нет | `http://` или `https://`, например `http://192.0.2.10:2375`; userinfo в URL запрещён |
 | `docker_token` | string | нет | Bearer-токен, до 63 байт |
 | `docker_interval_s` | integer | нет | 30…3600, по умолчанию 60 |
-| `docker_selected` | string | нет | имена контейнеров через запятую, до 5; пусто — первые 5 |
+| `docker_selected` | string | нет | имена контейнеров через запятую, до 6; пусто — первые 6 |
 | `transmission_enabled` | bool | нет | показывать Transmission |
 | `transmission_url` | string | нет | RPC URL, например `http://192.0.2.11:9091/transmission/rpc` |
 | `transmission_user` | string | нет | Basic Auth user, до 31 байта |

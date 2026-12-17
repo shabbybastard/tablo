@@ -47,7 +47,6 @@ struct ScheduleScreen {
   NightSchedule values_desired;
   uint32_t values_until = 0;
 
-  DisplayMode last_mode = DisplayMode::Day;
 };
 
 void schedule_screen_create(ScheduleScreen& screen, lv_event_cb_t back_cb);

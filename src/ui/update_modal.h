@@ -15,12 +15,13 @@ struct UpdateModal {
   lv_obj_t* title = nullptr;
   lv_obj_t* version = nullptr;
   lv_obj_t* status = nullptr;
+  lv_obj_t* progress_row = nullptr;
   lv_obj_t* progress = nullptr;
+  lv_obj_t* progress_value = nullptr;
   lv_obj_t* update_button = nullptr;
   lv_obj_t* later_button = nullptr;
   bool visible = false;
   bool installing = false;
-  DisplayMode last_mode = DisplayMode::Day;
 };
 
 void update_modal_create(UpdateModal& modal);

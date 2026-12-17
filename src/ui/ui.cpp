@@ -1,10 +1,12 @@
 #include "ui.h"
 
 #include <cstdint>
+#include <cstdio>
 
 #include <lvgl.h>
 
 #include "brightness_screen.h"
+#include "core/settings.h"
 #include "dashboard.h"
 #include "dashboard_network.h"
 #include "external_screen.h"
@@ -18,14 +20,29 @@
 #include "setup_screen.h"
 #include "system_screen.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "update_modal.h"
 #include "wifi_screen.h"
 
 namespace tablo {
 namespace {
 
-ui::Dashboard g_dashboard;
-ui::DashboardNetwork g_network;
+constexpr size_t kMaxHomePages = 8;
+
+struct HomePage {
+  lv_obj_t* screen = nullptr;
+  ui::Dashboard dash;
+  ui::DashboardNetwork net;
+  bool dashboard = false;
+  bool network = false;
+};
+
+HomePage g_pages[kMaxHomePages];
+int g_page_count = 0;
+int g_home_page = 0;
+
+void attach_home_swipes(lv_obj_t* screen);
+
 ui::SettingsScreen g_settings;
 ui::OptionsScreen g_options;
 ui::WifiScreen g_wifi;
@@ -47,7 +64,6 @@ bool g_auto_shown = false;
 DisplayMode g_mode = DisplayMode::Day;
 uint32_t g_sd_shown_event = 0;
 bool g_setup_active = false;
-int g_home_page = 0;
 uint32_t g_home_activity_tick = 0;
 
 const char* modal_version() {
@@ -76,12 +92,25 @@ void version_clicked(lv_event_t*) {
   ui::update_modal_show(g_modal, modal_version(), modal_status());
 }
 
-bool is_home_screen(lv_obj_t* screen) {
-  return screen == g_dashboard.screen || screen == g_network.screen;
+int home_page_index(lv_obj_t* screen) {
+  if (screen == nullptr) {
+    return -1;
+  }
+  for (int i = 0; i < g_page_count; ++i) {
+    if (g_pages[i].screen == screen) {
+      return i;
+    }
+  }
+  return -1;
 }
 
+bool is_home_screen(lv_obj_t* screen) { return home_page_index(screen) >= 0; }
+
 lv_obj_t* home_screen() {
-  return g_home_page == 1 ? g_network.screen : g_dashboard.screen;
+  if (g_home_page < 0 || g_home_page >= g_page_count) {
+    return nullptr;
+  }
+  return g_pages[g_home_page].screen;
 }
 
 void reset_rotation_timer() { g_home_activity_tick = lv_tick_get(); }
@@ -108,10 +137,15 @@ void refresh_screen(lv_obj_t* target) {
   if (target == nullptr) {
     return;
   }
-  if (target == g_dashboard.screen) {
-    ui::dashboard_update(g_dashboard, g_state);
-  } else if (target == g_network.screen) {
-    ui::dashboard_network_update(g_network, g_state);
+  const int page = home_page_index(target);
+  if (page >= 0) {
+    HomePage& home = g_pages[page];
+    if (home.dashboard) {
+      ui::dashboard_update(home.dash, g_state);
+    }
+    if (home.network) {
+      ui::dashboard_network_update(home.net, g_state);
+    }
   } else if (target == g_settings.screen) {
     ui::settings_update(g_settings, g_state);
   } else if (target == g_options.screen) {
@@ -143,16 +177,18 @@ void load_screen(lv_obj_t* target) {
   if (target == nullptr) {
     return;
   }
-  if (target == g_dashboard.screen) {
-    g_home_page = 0;
-    reset_rotation_timer();
-  } else if (target == g_network.screen) {
-    g_home_page = 1;
+  const int page = home_page_index(target);
+  if (page >= 0) {
+    g_home_page = page;
     reset_rotation_timer();
   }
   if (target == lv_screen_active()) {
     return;
   }
+  if (target != g_wifi.screen) ui::wifi_hide_password(g_wifi);
+  if (target != g_external.screen) ui::external_close_modals(g_external);
+  if (target != g_options.screen) ui::options_close_modals(g_options);
+  if (target != g_schedule.screen) ui::time_picker_hide(g_schedule.picker);
   // The RGB panel redraws slowly enough that a cross-fade shows both
   // screens at once; an instant switch is cleaner than the old slide.
   lv_screen_load(target);
@@ -189,7 +225,11 @@ void rotation_check(bool force) {
   if (!force && lv_tick_elaps(g_home_activity_tick) < interval_ms) {
     return;
   }
-  load_screen(g_home_page == 0 ? g_network.screen : g_dashboard.screen);
+  if (g_page_count <= 0) {
+    return;
+  }
+  const int next = (g_home_page + 1) % g_page_count;
+  load_screen(g_pages[next].screen);
 }
 
 void rotation_timer_cb(lv_timer_t*) { rotation_check(false); }
@@ -201,6 +241,75 @@ void menu_clicked(lv_event_t*) {
     ui::ui_go_home();
   } else {
     load_screen(g_settings.screen);
+  }
+}
+
+ui::CardRect card_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+  ui::CardRect rect;
+  rect.x = x;
+  rect.y = y;
+  rect.w = w;
+  rect.h = h;
+  return rect;
+}
+
+void add_dashboard_page(const ui::DashboardLayout& layout) {
+  if (g_page_count >= static_cast<int>(kMaxHomePages)) {
+    return;
+  }
+  HomePage& page = g_pages[g_page_count++];
+  ui::dashboard_create(page.dash, layout, version_clicked, nullptr,
+                       menu_clicked);
+  page.screen = page.dash.screen;
+  page.dashboard = true;
+}
+
+void add_network_page(const ui::NetworkLayout& layout) {
+  if (g_page_count >= static_cast<int>(kMaxHomePages)) {
+    return;
+  }
+  HomePage& page = g_pages[g_page_count++];
+  ui::dashboard_network_create(page.net, layout, version_clicked, menu_clicked);
+  page.screen = page.net.screen;
+  page.network = true;
+}
+
+void build_home_pages() {
+  g_page_count = 0;
+  const int32_t left = ui::UI_CONTENT_X;
+  const int32_t top = ui::UI_CONTENT_Y;
+  const int32_t bottom = ui::UI_CONTENT_Y + ui::UI_HALF_H + ui::UI_GAP;
+  const int32_t full = ui::UI_CONTENT_H;
+
+  ui::DashboardLayout clock;
+  clock.clock = card_rect(left, top, ui::UI_CONTENT_W, full);
+  add_dashboard_page(clock);
+
+  ui::DashboardLayout home;
+  home.weather = card_rect(left, top, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  home.purifier = card_rect(left, bottom, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  add_dashboard_page(home);
+
+  ui::NetworkLayout status;
+  status.net = card_rect(left, top, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  status.opencode = card_rect(left, bottom, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  add_network_page(status);
+
+  ui::NetworkLayout transfers;
+  transfers.tx = card_rect(left, top, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  transfers.docker = card_rect(left, bottom, ui::UI_CONTENT_W, ui::UI_HALF_H);
+  add_network_page(transfers);
+}
+
+void register_home_pages() {
+  for (int i = 0; i < g_page_count; ++i) {
+    attach_home_swipes(g_pages[i].screen);
+    if (g_pages[i].dashboard) {
+      ui::status_bar_set_page(g_pages[i].dash.status, i, g_page_count);
+    }
+    if (g_pages[i].network) {
+      ui::status_bar_set_page(g_pages[i].net.status, i, g_page_count);
+    }
   }
 }
 
@@ -225,7 +334,6 @@ void service_back_cb(lv_event_t*) { load_screen(g_external_list.screen); }
 void ensure_service(ui::ServiceScreen& service, ui::ServiceKind kind) {
   if (service.screen == nullptr) {
     ui::service_screen_create(service, kind, version_clicked, service_back_cb);
-    ui::theme_register_screen(service.screen);
     ui::service_screen_update(service, g_state);
   }
 }
@@ -271,15 +379,13 @@ void navigate_home(lv_dir_t dir) {
     return;
   }
   lv_obj_t* active = lv_screen_active();
-  lv_obj_t* target = nullptr;
-  if (active == g_dashboard.screen && dir == LV_DIR_LEFT) {
-    target = g_network.screen;
-  } else if (active == g_network.screen && dir == LV_DIR_RIGHT) {
-    target = g_dashboard.screen;
-  }
-  if (!is_home_screen(active)) {
+  const int index = home_page_index(active);
+  if (index < 0) {
     return;
   }
+  const int next = dir == LV_DIR_LEFT ? index + 1 : index - 1;
+  lv_obj_t* target =
+      (next >= 0 && next < g_page_count) ? g_pages[next].screen : nullptr;
   last_nav = lv_tick_get();
   reset_rotation_timer();
   if (target != nullptr && target != active) {
@@ -329,6 +435,28 @@ void attach_home_swipes(lv_obj_t* screen) {
 
 }  // namespace
 
+
+
+void ui_home_show_page(int page) {
+  if (!g_ready || g_page_count == 0) {
+    return;
+  }
+  if (page < 0) page = 0;
+  if (page >= g_page_count) page = g_page_count - 1;
+  load_screen(g_pages[page].screen);
+}
+
+void ui_home_page_step(int delta) {
+  if (!g_ready || g_page_count == 0) {
+    return;
+  }
+  int next = (g_home_page + delta) % g_page_count;
+  if (next < 0) next += g_page_count;
+  load_screen(g_pages[next].screen);
+}
+
+int ui_home_page_count() { return g_page_count; }
+
 namespace ui {
 void ui_go_home() { load_screen(home_screen()); }
 
@@ -354,11 +482,9 @@ void ui_init(bool setup_active) {
   lv_display_t* display = lv_display_get_default();
   if (display != nullptr) {
     lv_theme_default_init(display, ui::palette().accent, ui::palette().green,
-                          true, &ui_font_14);
+                          true, ui::UI_FONT_CAPTION);
   }
-
-  ui::dashboard_create(g_dashboard, version_clicked, nullptr, menu_clicked);
-  ui::dashboard_network_create(g_network, version_clicked, menu_clicked);
+  build_home_pages();
   ui::settings_create(g_settings, version_clicked, nullptr, menu_clicked,
                       schedule_clicked, brightness_clicked);
   ui::options_create(g_options, version_clicked, options_back_cb, wifi_clicked);
@@ -373,26 +499,13 @@ void ui_init(bool setup_active) {
   ui::update_modal_create(g_modal);
   ui::sd_import_modal_create(g_sd_modal);
 
-  lv_obj_t* screens[] = {
-      g_dashboard.screen,    g_network.screen,     g_settings.screen,
-      g_options.screen,      g_wifi.screen,        g_system.screen,
-      g_external_list.screen, g_external.screen,   g_schedule.screen,
-      g_brightness.screen,   g_setup.screen,
-  };
-  for (lv_obj_t* screen : screens) {
-    ui::theme_register_screen(screen);
-  }
-
+  register_home_pages();
   ui::setup_screen_update(g_setup, g_state);
-
-  attach_home_swipes(g_dashboard.screen);
-  attach_home_swipes(g_network.screen);
-
   g_setup_active = setup_active;
   if (setup_active && g_setup.screen != nullptr) {
     lv_screen_load(g_setup.screen);
-  } else if (g_dashboard.screen != nullptr) {
-    load_screen(g_dashboard.screen);
+  } else if (home_screen() != nullptr) {
+    load_screen(home_screen());
   }
   g_ready = true;
   lv_timer_create(rotation_timer_cb, 1000, nullptr);
@@ -441,14 +554,14 @@ void ui_update(const AppState& state) {
 
 #ifdef TABLO_UI_TEST
 void ui_test_show_dashboard() {
-  if (g_ready && g_dashboard.screen != nullptr) {
-    load_screen(g_dashboard.screen);
+  if (g_ready && g_page_count > 0) {
+    load_screen(g_pages[0].screen);
   }
 }
 
 void ui_test_show_dashboard_page(int page) {
-  if (!g_ready) return;
-  load_screen(page == 1 ? g_network.screen : g_dashboard.screen);
+  if (!g_ready || page < 0 || page >= g_page_count) return;
+  load_screen(g_pages[page].screen);
 }
 
 int ui_test_current_home_page() { return g_home_page; }
@@ -459,19 +572,31 @@ void ui_test_tick_rotation() { rotation_check(true); }
 
 void ui_test_show_settings() {
   if (g_ready && g_settings.screen != nullptr) {
-    lv_screen_load(g_settings.screen);
+    load_screen(g_settings.screen);
   }
 }
 
 void ui_test_show_schedule() {
   if (g_ready && g_schedule.screen != nullptr) {
-    lv_screen_load(g_schedule.screen);
+    load_screen(g_schedule.screen);
   }
+}
+
+void ui_test_open_schedule_picker() {
+  if (g_schedule.evening_row != nullptr) {
+    lv_obj_send_event(g_schedule.evening_row, LV_EVENT_CLICKED, nullptr);
+  }
+}
+
+bool ui_test_schedule_picker_visible() { return g_schedule.picker.visible; }
+
+void ui_test_close_schedule_picker() {
+  ui::time_picker_hide(g_schedule.picker);
 }
 
 void ui_test_show_brightness() {
   if (g_ready && g_brightness.screen != nullptr) {
-    lv_screen_load(g_brightness.screen);
+    load_screen(g_brightness.screen);
   }
 }
 
@@ -488,13 +613,13 @@ void ui_test_set_mode_brightness(int mode, int percent) {
 
 void ui_test_show_options() {
   if (g_ready && g_options.screen != nullptr) {
-    lv_screen_load(g_options.screen);
+    load_screen(g_options.screen);
   }
 }
 
 void ui_test_show_system() {
   if (g_ready && g_system.screen != nullptr) {
-    lv_screen_load(g_system.screen);
+    load_screen(g_system.screen);
   }
 }
 
@@ -571,6 +696,30 @@ void ui_test_rotation_save() { ui::options_rotation_save(g_options); }
 
 void ui_test_rotation_cancel() { ui::options_rotation_cancel(g_options); }
 
+void ui_test_open_options_choice(int kind) {
+  if (kind == 1) {
+    ui::options_open_date_format_for_test(g_options);
+  } else {
+    ui::options_open_timezone_for_test(g_options);
+  }
+}
+
+bool ui_test_options_choice_visible() {
+  return ui::options_choice_visible_for_test(g_options);
+}
+
+void ui_test_options_choice_select(int index) {
+  ui::options_choice_select_for_test(g_options, index);
+}
+
+void ui_test_save_options_choice() {
+  ui::options_save_choice_for_test(g_options);
+}
+
+void ui_test_cancel_options_choice() {
+  ui::options_cancel_choice_for_test(g_options);
+}
+
 void ui_test_service_edit_field(int field) {
   if (g_active_service == nullptr) return;
   ui::service_edit_field(*g_active_service, field);
@@ -614,6 +763,11 @@ void ui_test_service_check() {
                     nullptr);
 }
 
+void ui_test_set_service_footer_text(const char* text) {
+  if (g_active_service == nullptr) return;
+  ui::service_set_footer_text_for_test(*g_active_service, text);
+}
+
 void ui_test_service_open_interval() {
   if (g_active_service == nullptr) return;
   ui::service_open_interval(*g_active_service);
@@ -654,10 +808,15 @@ void ui_test_service_containers_save() {
   ui::service_containers_save(*g_active_service);
 }
 
+void ui_test_service_containers_cancel() {
+  if (g_active_service == nullptr) return;
+  ui::service_containers_cancel(*g_active_service);
+}
+
 void ui_test_show_wifi() {
   if (g_ready && g_wifi.screen != nullptr) {
     ui::wifi_refresh(g_wifi);
-    lv_screen_load(g_wifi.screen);
+    load_screen(g_wifi.screen);
   }
 }
 
@@ -674,14 +833,16 @@ bool ui_test_wifi_password_visible() {
 void ui_test_dismiss_wifi_password() { ui::wifi_hide_password(g_wifi); }
 
 void ui_test_click_dashboard_menu() {
-  if (g_dashboard.status.menu_button != nullptr) {
-    lv_obj_send_event(g_dashboard.status.menu_button, LV_EVENT_CLICKED, nullptr);
+  if (g_page_count == 0) return;
+  lv_obj_t* button = g_pages[0].dash.status.menu_button;
+  if (button != nullptr) {
+    lv_obj_send_event(button, LV_EVENT_CLICKED, nullptr);
   }
 }
 
 void ui_test_show_setup() {
   if (g_ready && g_setup.screen != nullptr) {
-    lv_screen_load(g_setup.screen);
+    load_screen(g_setup.screen);
   }
 }
 
@@ -705,16 +866,53 @@ void ui_test_show_update_modal(const char* version, const char* status) {
 
 void ui_test_hide_update_modal() { ui::update_modal_hide(g_modal); }
 
+bool ui_test_update_modal_overlay_hidden() {
+  return g_modal.overlay != nullptr &&
+         lv_obj_has_flag(g_modal.overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
 bool ui_test_update_modal_visible() { return g_modal.visible; }
 
 bool ui_test_sd_import_modal_visible() { return g_sd_modal.visible; }
 
+void ui_test_set_calendar_date(int year, int month, int day,
+                               int date_format) {
+  if (!g_ready || g_page_count == 0 || !g_pages[0].dashboard) return;
+  ui::dashboard_set_calendar_date(
+      g_pages[0].dash, year, month, day, static_cast<DateFormat>(date_format));
+}
+
+int ui_test_calendar_rows(int year, int month, int day) {
+  return ui::dashboard_calendar_rows(year, month, day);
+}
+
+const char* ui_test_clock_date_text() {
+  if (!g_ready || g_page_count == 0 || !g_pages[0].dashboard) return "";
+  lv_obj_t* label = g_pages[0].dash.weekday_label;
+  const char* text = label != nullptr ? lv_label_get_text(label) : nullptr;
+  return text != nullptr ? text : "";
+}
+
+int ui_test_clock_footer_gap() {
+  if (!g_ready || g_page_count == 0 || !g_pages[0].dashboard) return -1;
+  lv_obj_t* calendar = g_pages[0].dash.calendar;
+  lv_obj_t* footer = g_pages[0].dash.note_footer;
+  if (calendar == nullptr || footer == nullptr) return -1;
+  lv_obj_update_layout(calendar);
+  lv_area_t c{};
+  lv_area_t f{};
+  lv_obj_get_coords(calendar, &c);
+  lv_obj_get_coords(footer, &f);
+  return f.y1 - c.y2 - 1;
+}
+
 bool ui_test_version_highlighted() {
-  if (g_dashboard.status.version == nullptr) {
+  if (g_page_count == 0) return false;
+  lv_obj_t* version = g_pages[0].dash.status.version;
+  if (version == nullptr) {
     return false;
   }
-  return lv_obj_get_style_text_font(g_dashboard.status.version, 0) ==
-         &ui_font_14_bold;
+  return lv_obj_get_style_text_font(version, 0) == ui::UI_FONT_CAPTION_BOLD;
 }
 #endif
 

@@ -1,5 +1,7 @@
 #include "settings_validate.h"
 
+#include "core/app_state.h"
+
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -257,14 +259,17 @@ bool settings_sanitize(Settings& settings) {
     changed = true;
   }
 
-  if (settings.docker_selected_count > 5) {
-    settings.docker_selected_count = 5;
+  if (settings.docker_selected_count > kMaxDockerSelected) {
+    settings.docker_selected_count =
+        static_cast<uint8_t>(kMaxDockerSelected);
     changed = true;
   }
-  for (size_t i = 0; i < 5; ++i) {
-    changed = ensure_nul_terminated(settings.docker_selected[i],
-                                    sizeof(settings.docker_selected[i])) ||
-              changed;
+  for (size_t i = 0; i < kMaxDockerSelected; ++i) {
+    char* slot = docker_selected_at(settings, i);
+    if (slot == nullptr) continue;
+    changed =
+        ensure_nul_terminated(slot, sizeof(settings.docker_selected[0])) ||
+        changed;
   }
 
   const auto clamp_percent = [&](uint8_t& value) {
@@ -306,7 +311,8 @@ bool settings_bool_fields_valid(const Settings& settings) {
          valid(settings.weather_enabled) && valid(settings.purifier_enabled) &&
          valid(settings.rotation_enabled) && valid(settings.docker_enabled) &&
          valid(settings.transmission_enabled) &&
-         valid(settings.opencode_enabled) && valid(settings.schedule.enabled);
+         valid(settings.opencode_enabled) && valid(settings.schedule.enabled) &&
+         valid(settings.note_enabled);
 }
 
 
@@ -342,14 +348,17 @@ bool settings_validate_external(const Settings& settings, char* error,
               "docker_interval_s: допустимо 30..3600 секунд");
     return false;
   }
-  if (settings.docker_selected_count > 5) {
-    set_error(error, error_cap,
-              "docker_selected: можно выбрать не более 5 контейнеров");
+  if (settings.docker_selected_count > kMaxDockerSelected) {
+    char message[96];
+    std::snprintf(message, sizeof(message),
+                  "docker_selected: можно выбрать не более %u контейнеров",
+                  static_cast<unsigned>(kMaxDockerSelected));
+    set_error(error, error_cap, message);
     return false;
   }
   for (uint8_t i = 0; i < settings.docker_selected_count; ++i) {
-    if (settings.docker_selected[i][0] == '\0' ||
-        std::strlen(settings.docker_selected[i]) >= 32) {
+    const char* name = docker_selected_at(settings, i);
+    if (name == nullptr || name[0] == '\0' || std::strlen(name) >= 32) {
       set_error(error, error_cap,
                 "docker_selected: имя контейнера пустое или слишком длинное");
       return false;

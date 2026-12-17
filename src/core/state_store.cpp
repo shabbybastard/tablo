@@ -91,6 +91,12 @@ void StateStore::update_rotation(bool enabled, uint16_t interval_s) {
   ++state_.revision;
 }
 
+void StateStore::update_note_enabled(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  state_.note_enabled = enabled;
+  ++state_.revision;
+}
+
 void StateStore::update_purifier_interval(uint16_t interval_s) {
   std::lock_guard<std::mutex> lock(mutex_);
   state_.purifier_interval_s = interval_s;

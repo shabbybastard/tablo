@@ -9,8 +9,10 @@
 #include "core/settings_json.h"
 #include "core/state_store.h"
 #include "log_ring.h"
+#include "ota_github.h"
 #include "platform_esp32.h"
 #include "sd_config.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
@@ -92,8 +94,17 @@ bool apply_config(NvsSettings& settings, SdConfigService& sd, SetupInfo& info,
            "Конфиг проверен. Сохраняем настройки...");
   publish(info);
   delay(700);
+  watchdog_kick(WatchdogTask::Main);
 
-  if (!settings.save_checked(next)) {
+  NvsSettings::SaveStatus status = settings.save_checked_status(next);
+  if (status == NvsSettings::SaveStatus::Deferred) {
+    // First-run setup blocks loop(), where PENDING_VERIFY would normally be
+    // confirmed after 10 s. A user-initiated save confirms the image now so
+    // the deferred v4->v5 migration can be committed.
+    ota_confirm_pending(settings);
+    status = settings.save_checked_status(next);
+  }
+  if (status != NvsSettings::SaveStatus::Ok) {
     LOGE("sd: failed to save settings to NVS");
     set_text(info.status, sizeof(info.status),
              "Не удалось сохранить настройки в NVS. Изменения не применены.");
@@ -135,15 +146,29 @@ void run_setup_flow(NvsSettings& settings, WifiManager& wifi) {
 
   const uint32_t started_ms = millis();
   bool stable_marked = false;
+  bool ota_confirmed = false;
+  uint32_t ota_confirm_retry_ms = 0;
   bool was_mounted = false;
   bool example_checked = false;
   bool error_shown = false;
   bool apply_attempted = false;
 
   while (true) {
+    // The first-run wizard can stay here for minutes; keep the main task and
+    // TWDT alive while waiting for the user.
+    watchdog_kick(WatchdogTask::Main);
     if (!stable_marked && millis() - started_ms > 10000U) {
       boot_guard_mark_stable();
       stable_marked = true;
+      ota_confirm_retry_ms = 0;
+    }
+    if (stable_marked && !ota_confirmed &&
+        (ota_confirm_retry_ms == 0 ||
+         static_cast<int32_t>(millis() - ota_confirm_retry_ms) >= 0)) {
+      ota_confirm_retry_ms = millis() + 2000U;
+      if (ota_confirm_pending(settings)) {
+        ota_confirmed = true;
+      }
     }
 
     const uint32_t actions = platform_take_actions();
@@ -156,6 +181,23 @@ void run_setup_flow(NvsSettings& settings, WifiManager& wifi) {
 
     if (choose_wifi) {
       LOGI("setup: Wi-Fi chosen");
+      boot_guard_mark_stable();
+      stable_marked = true;
+      if (!ota_confirm_pending(settings)) {
+        // Keep the SD service and choice screen intact; the user can retry
+        // or choose microSD, while the background confirm retry continues.
+        LOGW("setup: pending OTA confirmation failed, retry required");
+        show_choice(info, *sd);
+        set_text(info.status, sizeof(info.status),
+                 "Не удалось подтвердить образ. Попробуйте ещё раз.");
+        publish(info);
+        was_mounted = sd->mounted();
+        example_checked = false;
+        error_shown = false;
+        apply_attempted = false;
+        continue;
+      }
+      ota_confirmed = true;
       info.mode = SetupMode::Wifi;
       info.card_present = sd->mounted();
       info.card_mounted = sd->mounted();
@@ -167,8 +209,6 @@ void run_setup_flow(NvsSettings& settings, WifiManager& wifi) {
                "Откройте http://192.168.4.1. После сохранения плата перезагрузится.");
       publish(info);
       sd->end();
-      boot_guard_mark_stable();
-      stable_marked = true;
       wifi.begin(true, false);
 
       // begin() returns only when the portal could not be started (a

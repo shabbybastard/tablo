@@ -14,6 +14,8 @@ struct SystemScreen {
   lv_obj_t* screen = nullptr;
   StatusBar status;
 
+  lv_obj_t* link_dot = nullptr;
+  lv_obj_t* link_label = nullptr;
   lv_obj_t* ip_value = nullptr;
   lv_obj_t* wifi_value = nullptr;
   lv_obj_t* cpu_value = nullptr;

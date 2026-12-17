@@ -25,6 +25,8 @@ void boot_guard_begin() {
 }
 
 bool boot_guard_in_rescue() {
+  // g_failures counts the current boot attempt; rescue starts on the fourth
+  // boot, i.e. after three failed starts.
   return g_failures > kRescueThreshold;
 }
 

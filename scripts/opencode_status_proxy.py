@@ -38,12 +38,23 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 
 COMPONENTS = ("inference", "go")
 USAGE_METERS = ("rolling", "weekly", "monthly")
+# Weekday DeepSeek peak windows (01:00-04:00 and 06:00-10:00 UTC).
+PEAK_WINDOWS_UTC = ((60, 240), (360, 600))
+
+
+def is_peak_now(now: datetime | None = None) -> bool:
+    moment = now or datetime.now(timezone.utc)
+    if moment.weekday() >= 5:
+        return False
+    minutes = moment.hour * 60 + moment.minute
+    return any(start <= minutes < end for start, end in PEAK_WINDOWS_UTC)
 DEFAULT_STATUS_UPSTREAM = "https://status.opencode.ai/api/status"
 DEFAULT_USAGE_UPSTREAM = "https://opencode.ai/inference/go/v1/usage"
 
@@ -94,6 +105,7 @@ class StatusCache:
 
     def _fetch(self) -> dict[str, Any]:
         payload = self._fetch_status()
+        payload["peak"] = is_peak_now()
         if not self.api_key:
             return payload
         try:

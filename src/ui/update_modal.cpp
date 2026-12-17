@@ -3,13 +3,42 @@
 #include <cstdio>
 
 #include "core/platform.h"
-#include "fonts/fonts.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
 namespace ui {
 namespace {
+constexpr int32_t kPercentWidth = 72;
+
+/** OTA progress line: bar on the left, METRIC number and "%" on the right. */
+void set_progress_visible(UpdateModal& m, bool visible) {
+  if (m.progress_row == nullptr) {
+    return;
+  }
+  if (visible) {
+    remove_flags(m.progress_row, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(m.progress_row, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+void set_progress_value(UpdateModal& m, int percent) {
+  if (percent < 0) {
+    percent = 0;
+  } else if (percent > 100) {
+    percent = 100;
+  }
+  if (m.progress != nullptr) {
+    lv_bar_set_value(m.progress, percent, LV_ANIM_OFF);
+  }
+  if (m.progress_value != nullptr) {
+    char buffer[8];
+    std::snprintf(buffer, sizeof(buffer), "%d", percent);
+    set_label_text(m.progress_value, buffer);
+  }
+}
 
 void later_cb(lv_event_t* event) {
   auto* modal = static_cast<UpdateModal*>(lv_event_get_user_data(event));
@@ -25,112 +54,72 @@ void install_cb(lv_event_t* event) {
   }
   modal->installing = true;
   platform().installUpdate();
-  set_label_text(modal->status, "Загрузка обновления...");
-  remove_flags(modal->progress, LV_OBJ_FLAG_HIDDEN);
-  lv_bar_set_value(modal->progress, 0, LV_ANIM_OFF);
+  // The render task is paused while the image is downloaded and written, so
+  // a live progress indicator cannot be shown; keep the row hidden and use
+  // the status text instead.
+  set_progress_visible(*modal, false);
+  set_label_text(modal->status, "Установка…");
+  set_text_role_if_changed(modal->status, UiColorRole::Muted);
   lv_obj_add_state(modal->update_button, LV_STATE_DISABLED);
 }
 
 }  // namespace
 
 void update_modal_create(UpdateModal& m) {
-  m.overlay = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(m.overlay);
-  lv_obj_set_pos(m.overlay, 0, 0);
-  lv_obj_set_size(m.overlay, 480, 480);
-  lv_obj_set_style_bg_color(m.overlay, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(m.overlay, LV_OPA_70, 0);
-  lv_obj_add_flag(m.overlay, LV_OBJ_FLAG_CLICKABLE);
-  remove_flags(m.overlay, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scrollbar_mode(m.overlay, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_add_flag(m.overlay, LV_OBJ_FLAG_HIDDEN);
-
-  m.panel = lv_obj_create(m.overlay);
-  lv_obj_remove_style_all(m.panel);
-  lv_obj_add_style(m.panel, &theme().modal, 0);
-  lv_obj_set_size(m.panel, 384, 268);
-  lv_obj_center(m.panel);
-  remove_flags(m.panel,
-               LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scrollbar_mode(m.panel, LV_SCROLLBAR_MODE_OFF);
-
-  m.icon = lv_obj_create(m.panel);
+  UiModal base = ui_modal_open(true, false);
+  m.overlay = base.overlay;
+  m.panel = base.panel;
+  lv_obj_t* icon_row = make_flex_row(m.panel, UI_GAP_INLINE);
+  lv_obj_set_width(icon_row, LV_PCT(100));
+  lv_obj_set_flex_align(icon_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START);
+  m.icon = lv_obj_create(icon_row);
   lv_obj_remove_style_all(m.icon);
-  lv_obj_set_size(m.icon, 48, 48);
-  lv_obj_align(m.icon, LV_ALIGN_TOP_MID, 0, 16);
-  lv_obj_set_style_radius(m.icon, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(m.icon, palette().accent, 0);
+  lv_obj_set_size(m.icon, UI_ICON_SIZE, UI_ICON_SIZE);
+  lv_obj_set_style_radius(m.icon, UI_RADIUS_FULL, 0);
   lv_obj_set_style_bg_opa(m.icon, LV_OPA_COVER, 0);
-  remove_flags(m.icon,
-               LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
+  set_bg_role(m.icon, UiColorRole::Accent);
+  remove_flags(m.icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
   m.icon_label = make_label(m.icon, "\xE2\x86\x93", nullptr);
-  lv_obj_set_style_text_font(m.icon_label, &ui_font_28, 0);
-  lv_obj_set_style_text_color(m.icon_label, palette().dark_text, 0);
+  lv_obj_set_style_text_font(m.icon_label, UI_FONT_METRIC, 0);
+  set_text_role(m.icon_label, UiColorRole::DarkText);
   lv_obj_center(m.icon_label);
-
-  m.title = make_label(m.panel, "Доступно обновление", &theme().text28);
-  lv_obj_set_size(m.title, 360, 38);
-  lv_obj_align(m.title, LV_ALIGN_TOP_MID, 0, 72);
+  m.title = make_label(m.panel, "Доступно обновление", nullptr);
+  lv_obj_set_style_text_font(m.title, UI_FONT_METRIC, 0);
+  set_text_role(m.title, UiColorRole::Text);
   lv_obj_set_style_text_align(m.title, LV_TEXT_ALIGN_CENTER, 0);
-  lv_label_set_long_mode(m.title, LV_LABEL_LONG_MODE_CLIP);
-
-  m.version = make_label(m.panel, "Версия -", &theme().accent18);
-  lv_obj_set_size(m.version, 340, 24);
-  lv_obj_align(m.version, LV_ALIGN_TOP_MID, 0, 112);
+  lv_obj_set_size(m.title, LV_PCT(100), UI_METRIC_LINE_H);
+  lv_label_set_long_mode(m.title, LV_LABEL_LONG_MODE_DOTS);
+  m.version = make_label(m.panel, "Версия -", nullptr);
+  lv_obj_set_style_text_font(m.version, UI_FONT_BODY, 0);
+  set_text_role(m.version, UiColorRole::Accent);
   lv_obj_set_style_text_align(m.version, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(m.version, LV_PCT(100));
   lv_label_set_long_mode(m.version, LV_LABEL_LONG_MODE_DOTS);
-
-  m.status = make_label(m.panel, "Доступна новая прошивка",
-                        &theme().muted14);
-  lv_obj_set_size(m.status, 340, 20);
-  lv_obj_align(m.status, LV_ALIGN_TOP_MID, 0, 140);
+  m.status = make_label(m.panel, "Доступна новая прошивка", nullptr);
+  lv_obj_set_style_text_font(m.status, UI_FONT_CAPTION, 0);
+  set_text_role(m.status, UiColorRole::Muted);
   lv_obj_set_style_text_align(m.status, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_size(m.status, LV_PCT(100), UI_CAPTION_LINE_H);
   lv_label_set_long_mode(m.status, LV_LABEL_LONG_MODE_DOTS);
+  m.progress_row = make_flex_row(m.panel, UI_GAP_BAR);
+  lv_obj_set_width(m.progress_row, LV_PCT(100));
+  lv_obj_set_flex_align(m.progress_row, LV_FLEX_ALIGN_START,
+                        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+  m.progress = make_progress_bar(m.progress_row, UiColorRole::Accent);
+  lv_obj_set_width(m.progress, 0);
+  lv_obj_set_flex_grow(m.progress, 1);
+  lv_obj_t* value_row = make_flex_row(m.progress_row, UI_GAP_INLINE);
+  lv_obj_set_size(value_row, kPercentWidth, LV_SIZE_CONTENT);
+  lv_obj_set_flex_align(value_row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END,
+                        LV_FLEX_ALIGN_START);
+  make_value_unit(value_row, &m.progress_value, nullptr, "0", "%",
+                  UiValueScale::Metric);
 
-  m.progress = lv_bar_create(m.panel);
-  lv_obj_set_size(m.progress, 320, 6);
-  lv_obj_align(m.progress, LV_ALIGN_TOP_MID, 0, 166);
-  lv_bar_set_range(m.progress, 0, 100);
-  lv_bar_set_value(m.progress, 0, LV_ANIM_OFF);
-  lv_obj_add_style(m.progress, &theme().slider_track, LV_PART_MAIN);
-  lv_obj_add_style(m.progress, &theme().slider_indicator, LV_PART_INDICATOR);
-  remove_flags(m.progress,
-               LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(m.progress, LV_OBJ_FLAG_HIDDEN);
-
-  m.later_button = lv_button_create(m.panel);
-  lv_obj_set_pos(m.later_button, 24, 198);
-  lv_obj_set_size(m.later_button, 156, 44);
-  lv_obj_add_style(m.later_button, &theme().button_ghost, 0);
-  lv_obj_add_style(m.later_button, &theme().button_ghost_pressed,
-                   LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(m.later_button, 0, 0);
-  remove_flags(m.later_button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(m.later_button, later_cb, LV_EVENT_CLICKED, &m);
-
-  lv_obj_t* later_label = make_label(m.later_button, "Позже",
-                                      &theme().text18);
-  lv_obj_set_size(later_label, 150, 24);
-  lv_obj_set_style_text_align(later_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(later_label);
-
-  m.update_button = lv_button_create(m.panel);
-  lv_obj_set_pos(m.update_button, 204, 198);
-  lv_obj_set_size(m.update_button, 156, 44);
-  lv_obj_add_style(m.update_button, &theme().button_primary, 0);
-  lv_obj_add_style(m.update_button, &theme().button_primary_pressed,
-                   LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(m.update_button, 0, 0);
-  remove_flags(m.update_button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(m.update_button, install_cb, LV_EVENT_CLICKED, &m);
-
-  lv_obj_t* update_label = make_label(m.update_button, "Обновить", nullptr);
-  lv_obj_set_style_text_font(update_label, &ui_font_18, 0);
-  lv_obj_set_style_text_color(update_label, palette().dark_text, 0);
-  lv_obj_set_size(update_label, 150, 24);
-  lv_obj_set_style_text_align(update_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(update_label);
+  set_progress_visible(m, false);
+  lv_obj_t* buttons = ui_btn_row(m.panel);
+  m.later_button = ui_button(buttons, "Позже", false, later_cb, &m);
+  m.update_button = ui_button(buttons, "Обновить", true, install_cb, &m);
 }
 
 void update_modal_show(UpdateModal& m, const char* version,
@@ -140,8 +129,8 @@ void update_modal_show(UpdateModal& m, const char* version,
   }
   m.installing = false;
   lv_obj_remove_state(m.update_button, LV_STATE_DISABLED);
-  lv_obj_add_flag(m.progress, LV_OBJ_FLAG_HIDDEN);
-  lv_bar_set_value(m.progress, 0, LV_ANIM_OFF);
+  set_progress_visible(m, false);
+  set_progress_value(m, 0);
 
   char buffer[96];
   if (version != nullptr && version[0] != '\0') {
@@ -154,11 +143,7 @@ void update_modal_show(UpdateModal& m, const char* version,
                       status != nullptr && status[0] != '\0'
                           ? status
                           : "Доступна новая прошивка");
-
-  const Palette& p = palette();
-  lv_obj_set_style_bg_color(m.icon, p.accent, 0);
-  lv_obj_set_style_text_color(m.icon_label, p.dark_text, 0);
-  m.last_mode = theme().mode;
+  set_text_role_if_changed(m.status, UiColorRole::Muted);
 
   remove_flags(m.overlay, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_to_index(m.overlay, -1);
@@ -178,43 +163,27 @@ void update_modal_update(UpdateModal& m, const AppState& state) {
     return;
   }
 
-  const Palette& p = palette();
-  if (m.last_mode != theme().mode) {
-    lv_obj_set_style_bg_color(m.icon, p.accent, 0);
-    lv_obj_set_style_text_color(m.icon_label, p.dark_text, 0);
-    m.last_mode = theme().mode;
-  }
-
   if (state.ota.downloading) {
     m.installing = true;
-    remove_flags(m.progress, LV_OBJ_FLAG_HIDDEN);
-    int progress = state.ota.progress;
-    if (progress < 0) {
-      progress = 0;
-    } else if (progress > 100) {
-      progress = 100;
-    }
-    lv_bar_set_value(m.progress, progress, LV_ANIM_OFF);
-    char buffer[64];
-    std::snprintf(buffer, sizeof(buffer), "Загрузка обновления: %d%%",
-                  progress);
-    set_label_text(m.status, buffer);
+    set_progress_visible(m, false);
+    set_label_text(m.status, "Установка…");
+    set_text_role_if_changed(m.status, UiColorRole::Muted);
     lv_obj_add_state(m.update_button, LV_STATE_DISABLED);
   } else if (m.installing) {
-    remove_flags(m.progress, LV_OBJ_FLAG_HIDDEN);
-    if (state.ota.error || !state.ota.available) {
-      lv_bar_set_value(m.progress, 0, LV_ANIM_OFF);
+    set_progress_visible(m, false);
+    if (state.ota.error) {
       set_label_text_safe(
           m.status,
           state.ota.status[0] != '\0' ? state.ota.status
                                       : "Ошибка обновления");
+      set_text_role_if_changed(m.status, UiColorRole::Red);
     } else {
-      lv_bar_set_value(m.progress, 100, LV_ANIM_OFF);
       if (state.ota.status[0] != '\0') {
         set_label_text_safe(m.status, state.ota.status);
       } else {
         set_label_text(m.status, "Обновление завершено");
       }
+      set_text_role_if_changed(m.status, UiColorRole::Muted);
     }
     m.installing = false;
     lv_obj_remove_state(m.update_button, LV_STATE_DISABLED);

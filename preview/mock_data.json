@@ -45,14 +45,15 @@
     "token_set": true,
     "interval_s": 60,
     "status": "Подключено",
-    "count": 5,
-    "running": 5,
+    "count": 6,
+    "running": 6,
     "containers": [
       { "name": "nextcloud", "state": "up" },
       { "name": "immich", "state": "up" },
       { "name": "traefik", "state": "up" },
       { "name": "grafana", "state": "up" },
-      { "name": "vaultwarden", "state": "up" }
+      { "name": "vaultwarden", "state": "up" },
+      { "name": "paperless", "state": "up" }
     ],
     "resources_valid": true,
     "cpu_pct": 18,
@@ -91,6 +92,7 @@
     "status": "Подключено",
     "overall": "operational",
     "stale": false,
+    "peak": true,
     "components": {
       "inference": "operational",
       "go": "operational"
@@ -117,6 +119,7 @@
   },
   "rotation_enabled": true,
   "rotation_interval_s": 30,
+  "note_enabled": true,
   "purifier_interval_s": 300,
   "note": "Ночной режим включится в 23:00"
 }

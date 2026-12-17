@@ -23,7 +23,7 @@ check_no_matches() {
   [[ $rc -eq 1 ]] || fail "grep error while checking $message"
 }
 
-check_no_matches '#include[[:space:]]*[<"](Arduino|WiFi|ESPmDNS|Preferences|WebServer|Update|NetworkClient|NetworkServer|HTTPClient|FS|SPI|Wire|SD|esp_[^"]*|driver/|freertos/)' 'Arduino/ESP-IDF include found'
-check_no_matches '\b(esp_|xTaskCreate|vTaskDelay|millis\(|delay\(|Serial\.|pinMode\(|digitalWrite\(|analogRead\(|ledc)' 'platform call found'
+check_no_matches '#include[[:space:]]*[<"](Arduino|WiFi|ESPmDNS|Preferences|WebServer|Update|LittleFS|NetworkClient|NetworkServer|HTTPClient|FS|SPI|Wire|SD|sdkconfig\.h|lwip/|esp_[^"]*|driver/|freertos/)' 'Arduino/ESP-IDF/LittleFS/lwIP include found'
+check_no_matches '\b(esp_|xTaskCreate|vTaskDelay|xQueueCreate|nvs_open|gpio_[a-z]|millis\(|delay\(|Serial\.|pinMode\(|digitalWrite\(|analogRead\(|ledc)' 'platform call found'
 
 echo "UI/core portability check: OK"

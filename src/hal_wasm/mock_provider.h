@@ -27,6 +27,9 @@ class MockProvider {
   /** Refreshes the preview data and copies the result into `state`. */
   bool refresh(AppState& state);
 
+  /** Select simulated data age: 0 = fresh, 1 = 5 min, 2 = 1 h. */
+  void setFreshnessMode(int mode);
+
   /** Simulates an OTA manifest check on the next refresh. */
   void requestUpdateCheck();
 
@@ -41,6 +44,7 @@ class MockProvider {
   void requestExternalRefresh();
   void setPurifierInterval(uint16_t interval_s);
   void setRotation(bool enabled, uint16_t interval_s);
+  void setNoteEnabled(bool enabled);
   void setDockerConfig(bool enabled, const char* url, const char* token,
                        uint16_t interval_s);
   void setDockerSelection(const char* const* names, uint8_t count);
@@ -70,6 +74,7 @@ class MockProvider {
   bool loaded_ = false;
   bool update_check_pending_ = false;
   bool install_pending_ = false;
+  int freshness_mode_ = -1;  // -1 = keep JSON timestamps
   uint32_t tick_count_ = 0;
   uint32_t rng_ = 0x9e3779b9u;
 };

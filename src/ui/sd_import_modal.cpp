@@ -1,8 +1,8 @@
 #include "sd_import_modal.h"
 
 #include "core/platform.h"
-#include "fonts/fonts.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
@@ -31,87 +31,52 @@ void apply_cb(lv_event_t* event) {
 }  // namespace
 
 void sd_import_modal_create(SdImportModal& m) {
-  m.overlay = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(m.overlay);
-  lv_obj_set_pos(m.overlay, 0, 0);
-  lv_obj_set_size(m.overlay, 480, 480);
-  lv_obj_set_style_bg_color(m.overlay, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(m.overlay, LV_OPA_70, 0);
-  lv_obj_add_flag(m.overlay, LV_OBJ_FLAG_CLICKABLE);
-  remove_flags(m.overlay, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scrollbar_mode(m.overlay, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_add_flag(m.overlay, LV_OBJ_FLAG_HIDDEN);
+  UiModal base = ui_modal_open(true, false);
+  m.overlay = base.overlay;
+  m.panel = base.panel;
 
-  m.panel = lv_obj_create(m.overlay);
-  lv_obj_remove_style_all(m.panel);
-  lv_obj_add_style(m.panel, &theme().modal, 0);
-  lv_obj_set_size(m.panel, 400, 300);
-  lv_obj_center(m.panel);
-  remove_flags(m.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scrollbar_mode(m.panel, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_t* icon_row = make_flex_row(m.panel, UI_GAP_INLINE);
+  lv_obj_set_width(icon_row, LV_PCT(100));
+  lv_obj_set_flex_align(icon_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START);
 
-  m.icon = lv_obj_create(m.panel);
+  m.icon = lv_obj_create(icon_row);
   lv_obj_remove_style_all(m.icon);
-  lv_obj_set_size(m.icon, 48, 48);
-  lv_obj_align(m.icon, LV_ALIGN_TOP_MID, 0, 16);
-  lv_obj_set_style_radius(m.icon, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(m.icon, palette().accent, 0);
+  lv_obj_set_size(m.icon, UI_ICON_SIZE, UI_ICON_SIZE);
+  lv_obj_set_style_radius(m.icon, UI_RADIUS_FULL, 0);
   lv_obj_set_style_bg_opa(m.icon, LV_OPA_COVER, 0);
+  set_bg_role(m.icon, UiColorRole::Accent);
   remove_flags(m.icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
   m.icon_label = make_label(m.icon, "SD", nullptr);
-  lv_obj_set_style_text_font(m.icon_label, &ui_font_18, 0);
-  lv_obj_set_style_text_color(m.icon_label, palette().dark_text, 0);
+  lv_obj_set_style_text_font(m.icon_label, UI_FONT_BODY, 0);
+  set_text_role(m.icon_label, UiColorRole::DarkText);
   lv_obj_center(m.icon_label);
 
-  m.title = make_label(m.panel, "Настройки на microSD", &theme().text18);
-  lv_obj_set_size(m.title, 360, 26);
-  lv_obj_align(m.title, LV_ALIGN_TOP_MID, 0, 74);
+  m.title = make_label(m.panel, "Настройки на microSD", nullptr);
+  lv_obj_set_style_text_font(m.title, UI_FONT_METRIC, 0);
+  set_text_role(m.title, UiColorRole::Text);
   lv_obj_set_style_text_align(m.title, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_size(m.title, LV_PCT(100), UI_METRIC_LINE_H);
   lv_label_set_long_mode(m.title, LV_LABEL_LONG_MODE_DOTS);
 
-  m.file = make_label(m.panel, "tablo-config.json", &theme().accent14);
-  lv_obj_set_size(m.file, 360, 20);
-  lv_obj_align(m.file, LV_ALIGN_TOP_MID, 0, 104);
+  m.file = make_label(m.panel, "tablo-config.json", nullptr);
+  lv_obj_set_style_text_font(m.file, UI_FONT_CAPTION, 0);
+  set_text_role(m.file, UiColorRole::Accent);
   lv_obj_set_style_text_align(m.file, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_size(m.file, LV_PCT(100), UI_CAPTION_LINE_H);
   lv_label_set_long_mode(m.file, LV_LABEL_LONG_MODE_DOTS);
 
-  m.status = make_label(m.panel, "", &theme().muted14);
-  lv_obj_set_size(m.status, 356, 66);
-  lv_obj_align(m.status, LV_ALIGN_TOP_MID, 0, 132);
+  m.status = make_label(m.panel, "", nullptr);
+  lv_obj_set_style_text_font(m.status, UI_FONT_CAPTION, 0);
+  set_text_role(m.status, UiColorRole::Muted);
   lv_obj_set_style_text_align(m.status, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(m.status, LV_PCT(100));
   lv_label_set_long_mode(m.status, LV_LABEL_LONG_MODE_WRAP);
 
-  lv_obj_t* later_button = lv_button_create(m.panel);
-  lv_obj_set_pos(later_button, 24, 230);
-  lv_obj_set_size(later_button, 160, 44);
-  lv_obj_add_style(later_button, &theme().button_ghost, 0);
-  lv_obj_add_style(later_button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(later_button, 0, 0);
-  remove_flags(later_button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(later_button, dismiss_cb, LV_EVENT_CLICKED, &m);
-
-  m.later_label = make_label(later_button, "Позже", &theme().text18);
-  lv_obj_set_size(m.later_label, 154, 24);
-  lv_obj_set_style_text_align(m.later_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(m.later_label);
-
-  m.apply_button = lv_button_create(m.panel);
-  lv_obj_set_pos(m.apply_button, 216, 230);
-  lv_obj_set_size(m.apply_button, 160, 44);
-  lv_obj_add_style(m.apply_button, &theme().button_primary, 0);
-  lv_obj_add_style(m.apply_button, &theme().button_primary_pressed,
-                   LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(m.apply_button, 0, 0);
-  remove_flags(m.apply_button, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(m.apply_button, apply_cb, LV_EVENT_CLICKED, &m);
-
-  lv_obj_t* apply_label = make_label(m.apply_button, "Применить", nullptr);
-  lv_obj_set_style_text_font(apply_label, &ui_font_18, 0);
-  lv_obj_set_style_text_color(apply_label, palette().dark_text, 0);
-  lv_obj_set_size(apply_label, 154, 24);
-  lv_obj_set_style_text_align(apply_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(apply_label);
+  lv_obj_t* buttons = ui_btn_row(m.panel);
+  ui_button(buttons, "Позже", false, dismiss_cb, &m, true, &m.later_label);
+  m.apply_button = ui_button(buttons, "Применить", true, apply_cb, &m);
 }
 
 void sd_import_modal_show(SdImportModal& m, const SdImportInfo& info) {
@@ -124,8 +89,9 @@ void sd_import_modal_show(SdImportModal& m, const SdImportInfo& info) {
 
   if (info.invalid) {
     set_label_text(m.title, "Ошибка конфига");
-    set_label_text(m.status,
-                   info.error[0] != '\0' ? info.error : "Конфиг не прошёл проверку.");
+    set_label_text_safe(
+        m.status, info.error[0] != '\0' ? info.error
+                                         : "Конфиг не прошёл проверку.");
     lv_obj_add_flag(m.apply_button, LV_OBJ_FLAG_HIDDEN);
     set_label_text(m.later_label, "Закрыть");
     lv_obj_remove_state(m.apply_button, LV_STATE_DISABLED);
@@ -144,9 +110,8 @@ void sd_import_modal_show(SdImportModal& m, const SdImportInfo& info) {
     set_label_text(m.file, "tablo-config.json");
   }
 
-  const Palette& p = palette();
-  lv_obj_set_style_bg_color(m.icon, info.invalid ? p.amber : p.accent, 0);
-  lv_obj_set_style_text_color(m.icon_label, p.dark_text, 0);
+  set_bg_role(m.icon, info.invalid ? UiColorRole::Amber : UiColorRole::Accent);
+  set_text_role(m.icon_label, UiColorRole::DarkText);
 
   remove_flags(m.overlay, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_to_index(m.overlay, -1);

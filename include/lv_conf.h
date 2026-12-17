@@ -15,7 +15,7 @@
 /*====================
    MEMORY SETTINGS
  *====================*/
-#define LV_MEM_SIZE (256U * 1024U)
+#define LV_MEM_SIZE (512U * 1024U)
 
 // The ESP32 build keeps LVGL objects in PSRAM, leaving internal RAM for
 // Wi-Fi, TLS and the web server. Native/WASM builds keep the static pool.
@@ -59,13 +59,13 @@
 #define LV_THEME_DEFAULT_DARK 1
 #define LV_USE_FLEX 1
 #define LV_USE_GRID 1
-#define LV_USE_CHART 1
+#define LV_USE_CHART 0
 #define LV_USE_SLIDER 1
 #define LV_USE_SWITCH 1
 #define LV_USE_BUTTON 1
 #define LV_USE_LABEL 1
 #define LV_USE_BAR 1
-#define LV_USE_LED 1
+#define LV_USE_LED 0
 #define LV_USE_OBJ_PROPERTY 0
 
 /*====================

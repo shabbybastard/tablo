@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include "core/docker.h"
 #include "core/json.h"
 #include "core/miio.h"
+#include "core/net_auth_core.h"
 #include "core/opencode_status.h"
 #include "core/parsers.h"
 #include "core/settings.h"
@@ -17,6 +19,8 @@
 #include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "core/transmission.h"
+#include "core/upload_tracker.h"
+#include "hal_esp32/flash_guard.h"
 
 namespace {
 
@@ -30,6 +34,101 @@ using tablo::g_state;
 template <size_t N>
 void assert_terminated(const char (&text)[N]) {
   assert(std::memchr(text, '\0', N) != nullptr);
+}
+
+void test_upload_tracker() {
+  using tablo::UploadTracker;
+  UploadTracker tracker;
+  assert(!tracker.ready());
+
+  // Multipart body is larger than the file: the request Content-Length is
+  // only a sanity bound, while HTTPUpload::totalSize is the file size.
+  assert(!tracker.begin(0, 1000));
+  assert(tracker.begin(1250, 1000));
+  assert(tracker.add_chunk(400, 1000));
+  assert(tracker.add_chunk(300, 1000));
+  assert(tracker.received_bytes() == 700);
+  assert(!tracker.ready());
+  assert(!tracker.finish(701, 1000));
+  assert(tracker.finish(700, 1000));
+  assert(tracker.ready());
+  assert(tracker.expected_bytes() == 700);
+
+  // Multipart overhead is bounded and file size is enforced.
+  UploadTracker too_big_body;
+  assert(!too_big_body.begin(1000 + UploadTracker::kMultipartOverheadBytes + 1,
+                             1000));
+  UploadTracker too_big_file;
+  assert(too_big_file.begin(1200, 1000));
+  assert(too_big_file.add_chunk(900, 1000));
+  assert(!too_big_file.add_chunk(101, 1000));
+  assert(!too_big_file.finish(1001, 1000));
+  UploadTracker empty_file;
+  assert(empty_file.begin(300, 1000));
+  assert(!empty_file.finish(0, 1000));
+  assert(!empty_file.ready());
+  assert(!empty_file.finish(1, 1000));
+
+  UploadTracker exact;
+  assert(exact.begin(1000 + UploadTracker::kMultipartOverheadBytes, 1000));
+  assert(exact.add_chunk(1000, 1000));
+  assert(!exact.add_chunk(1, 1000));
+  assert(exact.finish(1000, 1000));
+  assert(!exact.add_chunk(0, 1000));
+  exact.reset();
+  assert(!exact.ready());
+  assert(exact.begin(100, 1000));
+  assert(!exact.finish(1, 1000));
+}
+
+void test_flash_guard() {
+  assert(!tablo::flash_busy());
+  {
+    tablo::FlashGuard guard;
+    assert(guard.locked());
+    assert(tablo::flash_busy());
+    tablo::FlashGuard second;
+    assert(!second.locked());
+  }
+  assert(!tablo::flash_busy());
+  assert(tablo::flash_try_lock());
+  assert(tablo::flash_busy());
+  tablo::flash_unlock();
+  assert(!tablo::flash_busy());
+}
+
+void test_net_auth_core() {
+  using namespace tablo::net_auth_core;
+
+  const char* csrf = "0123456789abcdef0123456789abcdef";
+  assert(constant_time_equals(csrf, 32, csrf, 32));
+  assert(!constant_time_equals(csrf, 32, "0123456789abcdef0123456789abcdee", 32));
+  assert(!constant_time_equals(csrf, 32, csrf, 31));
+  assert(!constant_time_equals(nullptr, 0, csrf, 0));
+
+  assert(normalize_host_token("  [Fe80::1%25eth0]:80  ") == "[fe80::1");
+  assert(normalize_host_token("[FE80::1%25eth0]") == "fe80::1");
+  assert(normalize_host_token("Tablo.Local.") == "tablo.local");
+  std::string host;
+  assert(parse_authority_host("192.0.2.1:80", host) && host == "192.0.2.1");
+  assert(parse_authority_host("TABLO.LOCAL:1234", host) &&
+         host == "tablo.local");
+  assert(parse_authority_host("[fe80::1%25eth0]:80", host) &&
+         host == "fe80::1");
+  assert(parse_authority_host("[2001:db8::1]", host) &&
+         host == "2001:db8::1");
+  assert(!parse_authority_host("2001:db8::1", host));
+  assert(!parse_authority_host("host:", host));
+  assert(!parse_authority_host(":80", host));
+  assert(!parse_authority_host("host:abc", host));
+  assert(!parse_authority_host("[fe80::1", host));
+  assert(!parse_authority_host("", host));
+
+  assert(origin_host("https://Tablo.Local:443/path?x=1") == "tablo.local");
+  assert(origin_host("http://[fe80::1%25eth0]:81/x") == "fe80::1");
+  assert(origin_host("null").empty());
+  assert(origin_host("not-an-origin").empty());
+  assert(origin_host("://host").empty());
 }
 
 void test_json_paths() {
@@ -494,7 +593,7 @@ void test_docker() {
   info.containers[4].name[0] = 'x';
   info.containers[4].name[1] = '\0';
   tablo::docker_apply_containers(list, info);
-  assert(info.count == 5);
+  assert(info.count == 6);
   assert(info.running == 2);
   assert(std::strcmp(info.containers[0].name, "nginx") == 0);
   assert(std::strcmp(info.containers[0].state, "up") == 0);
@@ -521,7 +620,7 @@ void test_docker() {
 
   tablo::docker_apply_selection(info, nullptr, 0);
   assert(info.selected_count == 0);
-  assert(info.count == 5);
+  assert(info.count == 6);
   assert(std::strcmp(info.containers[0].name, "nginx") == 0);
 
   const char* unknown_state =
@@ -629,8 +728,8 @@ void test_docker() {
     large += "\"NetworkSettings\":{\"Networks\":{\"n\":{"
              "\"NetworkID\":\"0123456789abcdef\","
              "\"EndpointID\":\"0123456789abcdef\","
-             "\"Gateway\":\"172.18.0.1\","
-             "\"IPAddress\":\"172.18.0.2\","
+             "\"Gateway\":\"192.0.2.1\","
+             "\"IPAddress\":\"192.0.2.2\","
              "\"IPPrefixLen\":16}}}}";
   }
   large += "]";
@@ -821,6 +920,7 @@ void test_opencode() {
   const char* json = R"json({
     "status":"degraded",
     "stale":false,
+    "peak":true,
     "components":{
       "inference":"operational",
       "go":"outage"
@@ -838,6 +938,7 @@ void test_opencode() {
   assert(tablo::opencode_parse_status(json, std::strlen(json), opencode));
   assert(std::strcmp(opencode.overall, "degraded") == 0);
   assert(!opencode.stale);
+  assert(opencode.peak);
   assert(std::strcmp(opencode.components[0], "operational") == 0);
   assert(std::strcmp(opencode.components[1], "outage") == 0);
   assert(opencode.usage[0].valid && opencode.usage[0].remaining_pct == 75);
@@ -877,6 +978,7 @@ void test_opencode() {
   const char* missing = R"json({"status":"operational"})json";
   assert(tablo::opencode_parse_status(missing, std::strlen(missing), opencode));
   assert(std::strcmp(opencode.components[0], "unknown") == 0);
+  assert(!opencode.peak);
   assert(std::strcmp(opencode.components[1], "unknown") == 0);
   assert(!opencode.usage[0].valid);
   assert(!opencode.usage[1].valid);
@@ -1038,6 +1140,7 @@ void test_settings_json() {
     "auto_ota": false,
     "weather_enabled": false,
     "date_format": 2,
+    "note_enabled": false,
     "night_schedule_enabled": true,
     "evening_start": "18:00",
     "night_start": "23:00",
@@ -1062,6 +1165,7 @@ void test_settings_json() {
   assert(!out.auto_ota);
   assert(!out.weather_enabled);
   assert(out.date_format == tablo::DateFormat::Numeric);
+  assert(!out.note_enabled);
   assert(out.schedule.enabled);
   assert(out.schedule.evening_min == 18U * 60U);
   assert(out.schedule.night_min == 23U * 60U);
@@ -1329,8 +1433,8 @@ void test_settings_json() {
                                     std::strlen(selected_containers),
                                     selected_out, error, sizeof(error)));
   assert(selected_out.docker_selected_count == 2);
-  assert(std::strcmp(selected_out.docker_selected[0], "nginx") == 0);
-  assert(std::strcmp(selected_out.docker_selected[1], "extra") == 0);
+  assert(std::strcmp(tablo::docker_selected_at(selected_out, 0), "nginx") == 0);
+  assert(std::strcmp(tablo::docker_selected_at(selected_out, 1), "extra") == 0);
 
   const char* duplicate_selection =
       R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,a,b"})json";
@@ -1339,41 +1443,42 @@ void test_settings_json() {
                                     std::strlen(duplicate_selection),
                                     duplicate_out, error, sizeof(error)));
   assert(duplicate_out.docker_selected_count == 2);
-  assert(std::strcmp(duplicate_out.docker_selected[0], "a") == 0);
-  assert(std::strcmp(duplicate_out.docker_selected[1], "b") == 0);
+  assert(std::strcmp(tablo::docker_selected_at(duplicate_out, 0), "a") == 0);
+  assert(std::strcmp(tablo::docker_selected_at(duplicate_out, 1), "b") == 0);
 
   const char* full_with_duplicate =
-      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,a"})json";
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,f,a"})json";
   Settings full_out;
   assert(tablo::parse_settings_json(full_with_duplicate,
                                     std::strlen(full_with_duplicate),
                                     full_out, error, sizeof(error)));
-  assert(full_out.docker_selected_count == 5);
+  assert(full_out.docker_selected_count == 6);
   char selected_text[64] = {};
   tablo::format_docker_selection(selected_out, selected_text,
                                  sizeof(selected_text));
   assert(std::strcmp(selected_text, "nginx, extra") == 0);
 
   const char* too_many_containers =
-      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,f"})json";
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","docker_selected":"a,b,c,d,e,f,g"})json";
   assert(!tablo::parse_settings_json(too_many_containers,
                                      std::strlen(too_many_containers),
                                      selected_out, error, sizeof(error)));
   assert(std::strstr(error, "docker_selected") != nullptr);
 
   Settings long_selection;
-  long_selection.docker_selected_count = 5;
-  for (int i = 0; i < 5; ++i) {
-    std::memset(long_selection.docker_selected[i], 'a' + i, 31);
-    long_selection.docker_selected[i][31] = '\0';
+  long_selection.docker_selected_count = 6;
+  for (int i = 0; i < 6; ++i) {
+    char* slot = tablo::docker_selected_at(long_selection, i);
+    std::memset(slot, 'a' + i, 31);
+    slot[31] = '\0';
   }
-  char long_text[192] = {};
+  char long_text[224] = {};
   tablo::format_docker_selection(long_selection, long_text,
                                  sizeof(long_text));
   Settings long_roundtrip;
   assert(tablo::parse_docker_selection(long_text, long_roundtrip, error,
                                        sizeof(error)));
-  assert(long_roundtrip.docker_selected_count == 5);
+  assert(long_roundtrip.docker_selected_count == 6);
 }
 
 void test_schedule() {
@@ -1494,8 +1599,10 @@ void test_date_format() {
 
 void test_settings_sanitize() {
   Settings settings;
-  std::memset(settings.docker_selected[0], 'x',
+  std::memset(tablo::docker_selected_at(settings, 0), 'x',
               sizeof(settings.docker_selected[0]));
+  std::memset(tablo::docker_selected_at(settings, 5), 'y',
+              sizeof(settings.docker_selected_extra));
   std::memset(settings.wifi_ssid, 'x', sizeof(settings.wifi_ssid));
   std::memset(settings.admin_user, 'x', sizeof(settings.admin_user));
   std::strcpy(settings.admin_user, "ad:min");
@@ -1512,8 +1619,9 @@ void test_settings_sanitize() {
   settings.schedule.night_min = 5000;
 
   assert(tablo::settings_sanitize(settings));
-  assert(settings.docker_selected_count == 5);
+  assert(settings.docker_selected_count == 6);
   assert_terminated(settings.docker_selected[0]);
+  assert_terminated(settings.docker_selected_extra);
   assert_terminated(settings.wifi_ssid);
   assert_terminated(settings.admin_user);
   assert(settings.admin_user[0] == '\0');
@@ -1541,6 +1649,9 @@ void test_settings_sanitize() {
 }
 
 int main() {
+  test_upload_tracker();
+  test_flash_guard();
+  test_net_auth_core();
   test_json_paths();
   test_json_exact_lengths();
   test_json_uint64_and_elements();

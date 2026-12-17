@@ -25,6 +25,7 @@ class StateStore {
   void update_transmission(const TransmissionInfo& transmission);
   void update_opencode(const OpenCodeInfo& opencode);
   void update_rotation(bool enabled, uint16_t interval_s);
+  void update_note_enabled(bool enabled);
   void update_purifier_interval(uint16_t interval_s);
   void update_pings(const PingInfo* pings);
   void update_ota(const OtaInfo& ota);

@@ -29,10 +29,10 @@ bool valid_url(const char* url) {
 void fill_docker_sample(DockerInfo& docker, uint32_t uptime_s) {
   docker.valid = true;
   docker.online = true;
-  docker.count = 5;
-  docker.running = 5;
-  const char* const names[5] = {"nextcloud", "immich", "traefik", "grafana",
-                                "vaultwarden"};
+  docker.count = 6;
+  docker.running = 6;
+  const char* const names[6] = {"nextcloud", "immich", "traefik",
+                                "grafana", "vaultwarden", "paperless"};
   for (size_t i = 0; i < kMaxDockerContainers; ++i) {
     std::snprintf(docker.containers[i].name,
                   sizeof(docker.containers[i].name), "%s", names[i]);
@@ -169,6 +169,12 @@ class TestPlatform final : public IPlatform {
     AppState state = g_state.snapshot();
     state.rotation_enabled = enabled;
     state.rotation_interval_s = interval_s;
+    g_state.set(state);
+  }
+
+  void setNoteEnabled(bool enabled) override {
+    AppState state = g_state.snapshot();
+    state.note_enabled = enabled;
     g_state.set(state);
   }
 
@@ -350,6 +356,7 @@ int test_platform_last_action() { return g_last_action; }
 int test_platform_external_calls() { return g_external_calls; }
 
 int test_platform_rotation_calls() { return g_rotation_calls; }
+
 
 int test_platform_purifier_interval() { return g_purifier_interval; }
 

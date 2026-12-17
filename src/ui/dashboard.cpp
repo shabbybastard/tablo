@@ -1,480 +1,707 @@
 #include "dashboard.h"
 
 #include <cstdio>
+#include <cstring>
+#include <ctime>
 
+#include "core/date_format.h"
 #include "core/miio.h"
+#include "core/schedule.h"
+#include "fonts/fonts.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
 namespace ui {
 namespace {
+constexpr int32_t kClockLetterSpace = -2;
+constexpr int32_t kClockMetaMaxWidth = 190;
+constexpr int32_t kWeatherIconShiftCloud = -19;
+constexpr int32_t kWeatherIconShiftRain = 0;
+constexpr int32_t kWeatherIconShiftDefault = -8;
+constexpr int32_t kWeatherIconSize = 42;
+constexpr int32_t kWeatherCardPadBottom = 12;
+constexpr int32_t kCalendarRowHeight = 28;
+constexpr int32_t kCalendarRowGap = 4;
+constexpr int32_t kCalendarTodaySize = 28;
+constexpr int32_t kCalendarTodayRadius = 8;
 
-constexpr int kCardW = 222;
-constexpr int kCardH = 206;
-constexpr int kCardX1 = 12;
-constexpr int kCardX2 = 246;
-constexpr int kCardY1 = 48;
-constexpr int kCardY2 = 266;
 
-void set_long_label(lv_obj_t* label, int32_t width, int32_t height,
-                    lv_label_long_mode_t mode,
-                    lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
-  lv_obj_set_size(label, width, height);
-  lv_label_set_long_mode(label, mode);
-  lv_obj_set_style_text_align(label, align, 0);
-}
-
-lv_obj_t* make_vdivider(lv_obj_t* parent, int32_t x, int32_t y,
-                        int32_t height) {
-  lv_obj_t* line = lv_obj_create(parent);
-  lv_obj_remove_style_all(line);
-  lv_obj_add_flag(line, LV_OBJ_FLAG_EVENT_BUBBLE);
-  lv_obj_add_style(line, &theme().divider, 0);
-  lv_obj_set_pos(line, x, y);
-  lv_obj_set_size(line, 1, height);
-  remove_flags(line, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-  return line;
-}
-
-const char* weather_symbol(int16_t code) {
-  if (code < 0) return "";
-  if (code == 0 || code == 1 || code == 2) return "\xE2\x98\x80";  // ☀
-  if (code == 3) return "\xE2\x98\x81";                            // ☁
-  if (code == 45 || code == 48) return "\xE2\x89\x8B";             // ≋ fog
-  if (code >= 51 && code <= 57) return "\xE2\x98\x82";             // ☂ drizzle
-  if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) {
-    return "\xE2\x98\x94";                                         // ☔ rain
+/** Freshness text only when data is older than 3 minutes. */
+void format_night_hint(const AppState& state, char* out, size_t out_size) {
+  if (state.night_mode) {
+    std::snprintf(out, out_size, "Ночной режим включён");
+    return;
   }
-  if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) {
-    return "\xE2\x9D\x84";                                         // ❄ snow
+  if (!state.schedule.enabled) {
+    std::snprintf(out, out_size, "Ночной режим выключен");
+    return;
   }
-  if (code >= 95) return "\xE2\x9A\xA1";                           // ⚡ storm
-  return "\xE2\x98\x81";
-}
-
-/** 0 unknown/disabled, 1 clean, 2 normal, 3 moderate, 4 bad. */
-int purifier_band(int pm25) {
-  if (pm25 < 0) return 0;
-  if (pm25 <= 15) return 1;
-  if (pm25 <= 35) return 2;
-  if (pm25 <= 55) return 3;
-  return 4;
-}
-
-lv_color_t purifier_color(int band) {
-  if (band == 1) return palette().green;
-  if (band == 2) return palette().accent;
-  if (band == 3) return palette().amber;
-  if (band == 4) return palette().red;
-  return palette().muted;
-}
-
-void format_age(uint32_t uptime_s, uint32_t updated_uptime_s, char* out,
-                size_t out_size, const char* prefix) {
-  uint32_t age = 0;
-  if (uptime_s >= updated_uptime_s) {
-    age = uptime_s - updated_uptime_s;
-  }
-  if (age < 60) {
-    std::snprintf(out, out_size, "%sтолько что", prefix);
-  } else if (age < 3600) {
-    std::snprintf(out, out_size, "%s%u мин назад", prefix,
-                  static_cast<unsigned>(age / 60U));
+  char time[8] = {};
+  if (state.display_mode == DisplayMode::Night) {
+    format_hhmm(state.schedule.day_min, time, sizeof(time));
+    std::snprintf(out, out_size, "Ночной режим до %s", time);
   } else {
-    std::snprintf(out, out_size, "%s%u ч назад", prefix,
-                  static_cast<unsigned>(age / 3600U));
+    format_hhmm(state.schedule.night_min, time, sizeof(time));
+    std::snprintf(out, out_size, "Ночной режим включится в %s", time);
   }
+}
+
+const char* weather_icon_glyph(const char* condition) {
+  if (condition == nullptr) return "☁";
+  if (std::strstr(condition, "Гроза") != nullptr) return "⚡";
+  if (std::strstr(condition, "Снег") != nullptr ||
+      std::strstr(condition, "Крупа") != nullptr) {
+    return "❄";
+  }
+  if (std::strstr(condition, "Ливень") != nullptr ||
+      std::strstr(condition, "Дождь") != nullptr ||
+      std::strstr(condition, "дождь") != nullptr ||
+      std::strstr(condition, "град") != nullptr) {
+    return "☔";
+  }
+  if (std::strstr(condition, "Морось") != nullptr) return "☂";
+  if (std::strstr(condition, "Ясно") != nullptr) return "☀";
+  return "☁";
+}
+
+/* Center the visible ink of each weather glyph inside its 42 px box. The
+ * icon font has an asymmetric line box: the cloud ink sits ~10 px below the
+ * box centre, most other symbols ~4 px below, and the umbrella is centered.
+ * Negative top padding shifts the content by half its value because the label
+ * height (LV_SIZE_CONTENT) shrinks at the same time. */
+int32_t weather_icon_pad_top(const char* glyph) {
+  if (std::strcmp(glyph, "☁") == 0) return kWeatherIconShiftCloud;
+  if (std::strcmp(glyph, "☔") == 0) return kWeatherIconShiftRain;
+  return kWeatherIconShiftDefault;
+}
+
+struct CalendarInfo {
+  int year = 1970;
+  int month = 1;
+  int day = 1;
+  int weekday = 0;    // 0 = Sunday .. 6 = Saturday
+  int first_col = 0;  // Monday-based column of day 1
+  int days = 31;
+  int rows = 5;
+};
+
+bool is_leap_year(int year) {
+  return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+int days_in_month(int year, int month) {
+  static const int kDays[12] = {31, 28, 31, 30, 31, 30,
+                                31, 31, 30, 31, 30, 31};
+  if (month < 1 || month > 12) return 30;
+  if (month == 2 && is_leap_year(year)) return 29;
+  return kDays[month - 1];
+}
+
+CalendarInfo date_to_calendar(int year, int month, int day) {
+  CalendarInfo info;
+  info.year = year;
+  info.month = month;
+  info.day = day;
+  info.days = days_in_month(year, month);
+
+  std::tm tm = {};
+  tm.tm_year = year - 1900;
+  tm.tm_mon = month - 1;
+  tm.tm_mday = 1;
+  tm.tm_hour = 12;
+  tm.tm_isdst = -1;
+  if (std::mktime(&tm) == static_cast<std::time_t>(-1)) {
+    info.first_col = 0;
+  } else {
+    info.first_col = (tm.tm_wday + 6) % 7;
+  }
+  info.rows = (info.first_col + info.days + 6) / 7;
+
+  tm.tm_mday = day;
+  if (std::mktime(&tm) != static_cast<std::time_t>(-1)) {
+    info.weekday = tm.tm_wday;
+  }
+  return info;
+}
+
+const char* month_name_ru(int month) {
+  static const char* const kMonths[12] = {
+      "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+      "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"};
+  if (month < 1 || month > 12) return "";
+  return kMonths[month - 1];
+}
+
+void rebuild_clock_calendar(Dashboard& d, const CalendarInfo& info,
+                            DateFormat date_format) {
+  if (d.calendar == nullptr) return;
+  d.calendar_year = info.year;
+  d.calendar_month = info.month;
+  d.calendar_day = info.day;
+  d.calendar_format = date_format;
+
+  char month_buffer[48] = {};
+  std::snprintf(month_buffer, sizeof(month_buffer), "%s %d",
+                month_name_ru(info.month), info.year);
+  set_label_text(d.month_label, month_buffer);
+  char date_buffer[48] = {};
+  format_date_text(date_buffer, sizeof(date_buffer), info.day, info.month,
+                   info.year, info.weekday, date_format);
+  set_label_text_safe(d.weekday_label, date_buffer);
+
+  lv_obj_clean(d.calendar);
+
+  static const char* const kWeekdayShort[7] = {"Пн", "Вт", "Ср", "Чт",
+                                               "Пт", "Сб", "Вс"};
+  lv_obj_t* header = make_flex_row(d.calendar, 0);
+  lv_obj_set_height(header, UI_CAPTION_LINE_H);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START);
+  for (int i = 0; i < 7; ++i) {
+    lv_obj_t* label = make_label(header, kWeekdayShort[i], nullptr);
+    lv_obj_set_style_text_font(label, UI_FONT_CAPTION, 0);
+    set_text_role(label, i < 5 ? UiColorRole::MutedDim : UiColorRole::Title);
+    lv_obj_set_width(label, 0);
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_set_height(label, UI_CAPTION_LINE_H);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+  }
+
+  char day_buffer[12] = {};
+  for (int row = 0; row < info.rows; ++row) {
+    lv_obj_t* week = make_flex_row(d.calendar, 0);
+    lv_obj_set_height(week, kCalendarRowHeight);
+    lv_obj_set_flex_align(week, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_START);
+    for (int col = 0; col < 7; ++col) {
+      lv_obj_t* cell = lv_obj_create(week);
+      lv_obj_remove_style_all(cell);
+      remove_flags(cell, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_set_width(cell, 0);
+      lv_obj_set_flex_grow(cell, 1);
+      lv_obj_set_height(cell, kCalendarRowHeight);
+      lv_obj_set_layout(cell, LV_LAYOUT_FLEX);
+      lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                            LV_FLEX_ALIGN_CENTER);
+
+      const int day = row * 7 + col - info.first_col + 1;
+      if (day < 1 || day > info.days) continue;
+      std::snprintf(day_buffer, sizeof(day_buffer), "%d", day);
+      if (day == info.day) {
+        lv_obj_t* today = lv_obj_create(cell);
+        lv_obj_remove_style_all(today);
+        remove_flags(today, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(today, kCalendarTodaySize, kCalendarTodaySize);
+        lv_obj_set_style_radius(today, kCalendarTodayRadius, 0);
+        lv_obj_set_style_bg_opa(today, LV_OPA_COVER, 0);
+        set_bg_role(today, UiColorRole::Accent);
+        lv_obj_set_layout(today, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(today, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(today, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t* label = make_label(today, day_buffer, nullptr);
+        lv_obj_set_style_text_font(label, UI_FONT_CALENDAR_BOLD, 0);
+        set_text_role(label, UiColorRole::DarkText);
+        lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+      } else {
+        lv_obj_t* label = make_label(cell, day_buffer, nullptr);
+        lv_obj_set_style_text_font(label, UI_FONT_CALENDAR, 0);
+        set_text_role(label, col >= 5 ? UiColorRole::Muted
+                                      : UiColorRole::Calendar);
+        lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+      }
+    }
+  }
+}
+
+lv_obj_t* add_stack_card(lv_obj_t* parent) {
+  lv_obj_t* card = ui_card(parent);
+  lv_obj_set_width(card, LV_PCT(100));
+  lv_obj_set_flex_grow(card, 1);
+  return card;
+}
+
+/* ----------------------------------------------------------------- cards */
+
+void create_clock_card(Dashboard& d, lv_obj_t* parent) {
+  lv_obj_t* card = add_stack_card(parent);
+  lv_obj_set_style_pad_row(card, 0, 0);
+
+  lv_obj_t* top = make_flex_row(card, UI_GAP);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_width(top, LV_PCT(100));
+
+  d.clock_label = make_label(top, "00:00", nullptr);
+  lv_obj_add_style(d.clock_label, &theme().clock, 0);
+  lv_obj_set_style_text_letter_space(d.clock_label, kClockLetterSpace, 0);
+  lv_obj_set_size(d.clock_label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  lv_obj_t* right = make_flex_column(top, UI_GAP_INLINE);
+  lv_obj_set_width(right, LV_SIZE_CONTENT);
+  lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                        LV_FLEX_ALIGN_START);
+  d.month_label = make_label(right, "", nullptr);
+  lv_obj_set_style_text_font(d.month_label, UI_FONT_BODY, 0);
+  set_text_role(d.month_label, UiColorRole::Text);
+  lv_obj_set_size(d.month_label, LV_SIZE_CONTENT, UI_BODY_LINE_H);
+  lv_obj_set_style_max_width(d.month_label, kClockMetaMaxWidth, 0);
+  lv_label_set_long_mode(d.month_label, LV_LABEL_LONG_MODE_DOTS);
+  d.weekday_label = make_label(right, "", nullptr);
+  lv_obj_set_style_text_font(d.weekday_label, UI_FONT_WEEKDAY, 0);
+  set_text_role(d.weekday_label, UiColorRole::Muted);
+  lv_obj_set_size(d.weekday_label, LV_SIZE_CONTENT, UI_WEEKDAY_LINE_H);
+  lv_obj_set_style_max_width(d.weekday_label, kClockMetaMaxWidth, 0);
+  lv_label_set_long_mode(d.weekday_label, LV_LABEL_LONG_MODE_DOTS);
+
+  lv_obj_t* divider = ui_divider(card);
+  lv_obj_set_style_margin_top(divider, UI_INNER_PAD, 0);
+  lv_obj_set_style_margin_bottom(divider, UI_INNER_PAD, 0);
+
+  lv_obj_t* calendar_slot = make_flex_column(card, 0);
+  lv_obj_set_width(calendar_slot, LV_PCT(100));
+  lv_obj_set_flex_grow(calendar_slot, 1);
+  lv_obj_set_flex_align(calendar_slot, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  d.calendar = make_flex_column(calendar_slot, kCalendarRowGap);
+  lv_obj_set_width(d.calendar, LV_PCT(100));
+
+  lv_obj_t* footer = make_flex_column(card, UI_INNER_PAD);
+  lv_obj_set_width(footer, LV_PCT(100));
+  d.note_footer = footer;
+  ui_divider(footer);
+  d.note_label = make_label(footer, "", nullptr);
+  lv_obj_set_style_text_font(d.note_label, UI_FONT_CAPTION, 0);
+  set_text_role(d.note_label, UiColorRole::MutedDim);
+  lv_obj_set_style_text_align(d.note_label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(d.note_label, LV_PCT(100));
+  lv_obj_set_height(d.note_label, UI_CAPTION_LINE_H);
+  lv_label_set_long_mode(d.note_label, LV_LABEL_LONG_MODE_DOTS);
+}
+
+void create_weather_card(Dashboard& d, lv_obj_t* parent) {
+  lv_obj_t* card = add_stack_card(parent);
+  lv_obj_set_style_pad_bottom(card, kWeatherCardPadBottom, 0);
+  lv_obj_set_style_pad_row(card, UI_GAP, 0);
+  lv_obj_t* head = ui_card_header_block(card, UI_GAP);
+  lv_obj_t* header = ui_card_header_row(head);
+  make_card_title(header, "ПОГОДА");
+  lv_obj_t* status = ui_card_status_cluster(header);
+  d.weather_status_label = ui_card_status_label(status, "Нет данных");
+  d.weather_status_dot =
+      make_status_dot_sized(status, UiColorRole::Muted, UI_DOT_SMALL);
+  ui_divider(head);
+
+  lv_obj_t* hero = make_flex_row(card, UI_GAP);
+  lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+
+  lv_obj_t* hero_left = make_flex_row(hero, UI_GAP);
+  lv_obj_set_width(hero_left, 0);
+  lv_obj_set_flex_grow(hero_left, 1);
+  lv_obj_set_flex_align(hero_left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START);
+
+  d.weather_temp = make_label(hero_left, "--°", nullptr);
+  lv_obj_set_style_text_font(d.weather_temp, UI_FONT_HERO, 0);
+  set_text_role(d.weather_temp, UiColorRole::Text);
+  lv_obj_set_size(d.weather_temp, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  lv_obj_t* summary = make_flex_column(hero_left, UI_GAP_INLINE);
+  lv_obj_set_width(summary, 0);
+  lv_obj_set_flex_grow(summary, 1);
+  d.weather_condition = make_label(summary, "Нет данных", nullptr);
+  lv_obj_set_style_text_font(d.weather_condition, UI_FONT_BODY, 0);
+  set_text_role(d.weather_condition, UiColorRole::Text);
+  lv_obj_set_size(d.weather_condition, LV_PCT(100), UI_BODY_LINE_H);
+  lv_label_set_long_mode(d.weather_condition, LV_LABEL_LONG_MODE_DOTS);
+
+  d.weather_feels = make_label(summary, "Ощущается как --°", nullptr);
+  lv_obj_set_style_text_font(d.weather_feels, UI_FONT_CAPTION, 0);
+  set_text_role(d.weather_feels, UiColorRole::Calendar);
+  lv_obj_set_size(d.weather_feels, LV_PCT(100), UI_CAPTION_LINE_H);
+  lv_label_set_long_mode(d.weather_feels, LV_LABEL_LONG_MODE_DOTS);
+
+  lv_obj_t* icon_box = lv_obj_create(hero);
+  lv_obj_remove_style_all(icon_box);
+  remove_flags(icon_box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_size(icon_box, kWeatherIconSize, kWeatherIconSize);
+  lv_obj_set_layout(icon_box, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(icon_box, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(icon_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_CENTER);
+  d.weather_icon = make_label(icon_box, "☁", nullptr);
+  lv_obj_set_style_text_font(d.weather_icon, UI_FONT_ICON_42, 0);
+  set_text_role(d.weather_icon, UiColorRole::Muted);
+  lv_obj_set_style_text_align(d.weather_icon, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_pad_top(d.weather_icon, weather_icon_pad_top("☁"), 0);
+  lv_obj_set_size(d.weather_icon, LV_PCT(100), LV_SIZE_CONTENT);
+
+  lv_obj_t* metrics = make_flex_row(card, UI_GAP);
+  lv_obj_set_flex_align(metrics, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                        LV_FLEX_ALIGN_START);
+  lv_obj_set_width(metrics, LV_PCT(100));
+
+  ui_metric_item(metrics, "ВЛАЖНОСТЬ", "%", &d.weather_humidity, 1);
+  ui_metric_divider(metrics);
+  ui_metric_item(metrics, "ВЕТЕР", "м/с", &d.weather_wind, 1);
+  ui_metric_divider(metrics);
+
+  lv_obj_t* aqi = make_flex_column(metrics, UI_GAP_INLINE);
+  lv_obj_set_width(aqi, 0);
+  lv_obj_set_flex_grow(aqi, 1);
+  make_caption(aqi, "AQI");
+  d.aqi_value = make_label(aqi, "--", nullptr);
+  lv_obj_set_style_text_font(d.aqi_value, UI_FONT_METRIC, 0);
+  set_text_role(d.aqi_value, UiColorRole::Muted);
+  lv_obj_set_size(d.aqi_value, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+}
+
+void create_purifier_card(Dashboard& d, lv_obj_t* parent) {
+  lv_obj_t* card = add_stack_card(parent);
+  lv_obj_set_style_pad_row(card, UI_GAP, 0);
+  lv_obj_t* head = ui_card_header_block(card, UI_GAP);
+  lv_obj_t* header = ui_card_header_row(head);
+  make_card_title(header, "ОЧИСТИТЕЛЬ");
+  lv_obj_t* state = ui_card_status_cluster(header);
+  d.purifier_state = ui_card_status_label(state, "Норма");
+  set_text_role(d.purifier_state, UiColorRole::Green);
+  d.purifier_dot =
+      make_status_dot_sized(state, UiColorRole::Green, UI_DOT_SMALL);
+  ui_divider(head);
+
+  lv_obj_t* metrics_slot = make_flex_column(card, 0);
+  lv_obj_set_width(metrics_slot, LV_PCT(100));
+  lv_obj_set_flex_grow(metrics_slot, 1);
+  lv_obj_set_flex_align(metrics_slot, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_t* metrics = make_flex_row(metrics_slot, UI_GAP);
+  lv_obj_set_flex_align(metrics, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                        LV_FLEX_ALIGN_START);
+  lv_obj_set_width(metrics, LV_PCT(100));
+
+  lv_obj_t* temp = make_flex_column(metrics, UI_GAP_INLINE);
+  lv_obj_set_width(temp, 0);
+  lv_obj_set_flex_grow(temp, 1);
+  make_caption(temp, "ТЕМПЕРАТУРА");
+  d.purifier_temp = make_label(temp, "--°", nullptr);
+  lv_obj_set_style_text_font(d.purifier_temp, UI_FONT_METRIC, 0);
+  set_text_role(d.purifier_temp, UiColorRole::Text);
+  lv_obj_set_size(d.purifier_temp, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  ui_metric_divider(metrics);
+  ui_metric_item(metrics, "ВЛАЖНОСТЬ", "%", &d.purifier_humidity, 1);
+  ui_metric_divider(metrics);
+  ui_metric_item(metrics, "PM2.5", "мкг/м³", &d.purifier_pm, 1);
+
+  d.purifier_mode = make_label(card, "Не настроено", nullptr);
+  lv_obj_set_style_text_font(d.purifier_mode, UI_FONT_BODY, 0);
+  set_text_role(d.purifier_mode, UiColorRole::Muted);
+  lv_obj_set_size(d.purifier_mode, LV_PCT(100), UI_BODY_LINE_H);
+  lv_label_set_long_mode(d.purifier_mode, LV_LABEL_LONG_MODE_DOTS);
 }
 
 }  // namespace
 
-void dashboard_create(Dashboard& d, lv_event_cb_t version_cb,
-                      lv_event_cb_t gesture_cb, lv_event_cb_t menu_cb) {
-  lv_obj_t* scr = lv_obj_create(nullptr);
-  lv_obj_remove_style_all(scr);
-  lv_obj_add_style(scr, &theme().screen, 0);
-  remove_flags(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
-  if (gesture_cb != nullptr) {
-    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, nullptr);
-  }
+void dashboard_create(Dashboard& d, const DashboardLayout& layout,
+                      lv_event_cb_t version_cb, lv_event_cb_t gesture_cb,
+                      lv_event_cb_t menu_cb) {
+  (void)gesture_cb;
+  lv_obj_t* scr = ui_screen();
   d.screen = scr;
 
-  status_bar_create(d.status, scr, "⚙", menu_cb, version_cb, true);
+  ui_header_main(d.status, scr, menu_cb, version_cb);
 
-  /* ---------------------------------------------------------------- clock */
-  lv_obj_t* clock_card = make_card(scr, kCardX1, kCardY1, 456, kCardH);
+  lv_obj_t* content = make_flex_column(scr, UI_GAP);
+  lv_obj_set_width(content, LV_PCT(100));
+  lv_obj_set_flex_grow(content, 1);
 
-  lv_obj_t* clock_caption = make_label(clock_card, "СЕЙЧАС", &theme().muted14);
-  lv_obj_set_pos(clock_caption, 14, 10);
-  lv_obj_set_style_text_letter_space(clock_caption, 2, 0);
+  const bool has_clock = layout.clock.w > 0 && layout.clock.h > 0;
+  const bool has_weather = layout.weather.w > 0 && layout.weather.h > 0;
+  const bool has_purifier = layout.purifier.w > 0 && layout.purifier.h > 0;
 
-  d.clock_label = make_label(clock_card, "--:--", &theme().clock);
-  lv_obj_set_pos(d.clock_label, 14, 58);
-  set_long_label(d.clock_label, 428, 110, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_CENTER);
-
-  d.date_label = make_label(clock_card, "Время не получено",
-                            &theme().text18);
-  lv_obj_set_pos(d.date_label, 14, 145);
-  set_long_label(d.date_label, 428, 26, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-  lv_obj_set_style_text_color(d.date_label, palette().muted, 0);
-
-  make_divider(clock_card, 14, 180, 428);
-
-  d.note_label = make_label(clock_card, "Нет заметки", &theme().muted14);
-  lv_obj_set_pos(d.note_label, 14, 184);
-  set_long_label(d.note_label, 428, 18, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-
-  /* -------------------------------------------------------------- weather */
-  lv_obj_t* weather_card = make_card(scr, kCardX1, kCardY2, kCardW, kCardH);
-
-  lv_obj_t* weather_caption = make_label(weather_card, "ПОГОДА",
-                                          &theme().muted14);
-  lv_obj_set_pos(weather_caption, 14, 10);
-  lv_obj_set_style_text_letter_space(weather_caption, 2, 0);
-
-  d.weather_temp = make_label(weather_card, "--°", &theme().text28);
-  lv_obj_set_pos(d.weather_temp, 14, 31);
-  set_long_label(d.weather_temp, 78, 34, LV_LABEL_LONG_MODE_CLIP);
-
-  d.weather_icon = make_label(weather_card, "", &theme().text18);
-  lv_obj_set_pos(d.weather_icon, 94, 36);
-  set_long_label(d.weather_icon, 26, 24, LV_LABEL_LONG_MODE_CLIP);
-
-  d.weather_condition = make_label(weather_card, "Нет данных",
-                                    &theme().text18);
-  lv_obj_set_pos(d.weather_condition, 124, 36);
-  set_long_label(d.weather_condition, 84, 24, LV_LABEL_LONG_MODE_DOTS);
-
-  d.weather_feels = make_label(weather_card, "Ощущается как --°",
-                                &theme().muted14);
-  lv_obj_set_pos(d.weather_feels, 14, 70);
-  set_long_label(d.weather_feels, 194, 20, LV_LABEL_LONG_MODE_DOTS);
-
-  lv_obj_t* humidity_caption = make_label(weather_card, "ВЛАЖНОСТЬ",
-                                           &theme().muted14);
-  lv_obj_set_pos(humidity_caption, 14, 90);
-  set_long_label(humidity_caption, 97, 17, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-
-  lv_obj_t* wind_caption = make_label(weather_card, "ВЕТЕР",
-                                       &theme().muted14);
-  lv_obj_set_pos(wind_caption, 111, 90);
-  set_long_label(wind_caption, 97, 17, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-
-  make_vdivider(weather_card, 111, 92, 36);
-
-  d.weather_humidity = make_label(weather_card, "--%", &theme().text18);
-  lv_obj_set_pos(d.weather_humidity, 14, 107);
-  set_long_label(d.weather_humidity, 97, 24, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_CENTER);
-
-  d.weather_wind = make_label(weather_card, "-- м/с", &theme().text18);
-  lv_obj_set_pos(d.weather_wind, 111, 107);
-  set_long_label(d.weather_wind, 97, 24, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_CENTER);
-
-  make_divider(weather_card, 14, 132, 194);
-
-  d.aqi_dot = make_dot(weather_card, 14, 150, 10, palette().muted);
-  d.aqi_label = make_label(weather_card, "AQI --", &theme().text18);
-  lv_obj_set_pos(d.aqi_label, 32, 144);
-  set_long_label(d.aqi_label, 88, 24, LV_LABEL_LONG_MODE_CLIP);
-
-  d.aqi_pill = lv_obj_create(weather_card);
-  lv_obj_remove_style_all(d.aqi_pill);
-  lv_obj_add_style(d.aqi_pill, &theme().pill, 0);
-  lv_obj_set_pos(d.aqi_pill, 124, 143);
-  lv_obj_set_size(d.aqi_pill, 84, 26);
-  lv_obj_set_style_bg_color(d.aqi_pill, palette().muted, 0);
-  remove_flags(d.aqi_pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-  d.aqi_pill_label = make_label(d.aqi_pill, "нет данных", &theme().text14);
-  lv_obj_set_size(d.aqi_pill_label, 80, 20);
-  lv_obj_set_style_text_align(d.aqi_pill_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(d.aqi_pill_label);
-
-  d.weather_updated = make_label(weather_card, "Обновлено только что",
-                                  &theme().muted14);
-  lv_obj_set_pos(d.weather_updated, 14, 184);
-  set_long_label(d.weather_updated, 194, 18, LV_LABEL_LONG_MODE_DOTS);
-
-  /* ------------------------------------------------------------ purifier */
-  lv_obj_t* purifier_card = make_card(scr, kCardX2, kCardY2, kCardW, kCardH);
-
-  lv_obj_t* purifier_caption = make_label(purifier_card, "ОЧИСТИТЕЛЬ",
-                                           &theme().muted14);
-  lv_obj_set_pos(purifier_caption, 14, 10);
-  lv_obj_set_style_text_letter_space(purifier_caption, 2, 0);
-
-  d.purifier_dot = make_dot(purifier_card, 196, 15, 10, palette().muted);
-
-  d.purifier_temp = make_label(purifier_card, "--°", &theme().text28);
-  lv_obj_set_pos(d.purifier_temp, 14, 37);
-  set_long_label(d.purifier_temp, 92, 34, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_CENTER);
-
-  d.purifier_humidity = make_label(purifier_card, "--%", &theme().text28);
-  lv_obj_set_pos(d.purifier_humidity, 116, 37);
-  set_long_label(d.purifier_humidity, 92, 34, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_CENTER);
-
-  lv_obj_t* temp_caption = make_label(purifier_card, "ТЕМПЕРАТУРА",
-                                       &theme().muted14);
-  lv_obj_set_pos(temp_caption, 14, 72);
-  lv_obj_set_style_text_letter_space(temp_caption, -1, 0);
-  set_long_label(temp_caption, 97, 17, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-
-  lv_obj_t* humidity_caption2 = make_label(purifier_card, "ВЛАЖНОСТЬ",
-                                            &theme().muted14);
-  lv_obj_set_pos(humidity_caption2, 111, 72);
-  lv_obj_set_style_text_letter_space(humidity_caption2, -1, 0);
-  set_long_label(humidity_caption2, 97, 17, LV_LABEL_LONG_MODE_DOTS,
-                 LV_TEXT_ALIGN_CENTER);
-
-  d.purifier_mode = make_label(purifier_card, "Не настроено",
-                                &theme().muted14);
-  lv_obj_set_pos(d.purifier_mode, 14, 110);
-  set_long_label(d.purifier_mode, 194, 18, LV_LABEL_LONG_MODE_DOTS);
-
-  make_divider(purifier_card, 14, 138, 194);
-
-  d.purifier_pm_dot = make_dot(purifier_card, 14, 154, 10, palette().muted);
-  lv_obj_t* pm_caption = make_label(purifier_card, "PM2.5",
-                                     &theme().muted14);
-  lv_obj_set_pos(pm_caption, 32, 151);
-  set_long_label(pm_caption, 48, 20, LV_LABEL_LONG_MODE_CLIP);
-
-  d.purifier_pm = make_label(purifier_card, "--", &theme().text28);
-  lv_obj_set_pos(d.purifier_pm, 72, 142);
-  set_long_label(d.purifier_pm, 54, 34, LV_LABEL_LONG_MODE_CLIP,
-                 LV_TEXT_ALIGN_RIGHT);
-
-  d.purifier_unit = make_label(purifier_card, "мкг/м3", &theme().muted14);
-  lv_obj_set_pos(d.purifier_unit, 140, 151);
-  set_long_label(d.purifier_unit, 76, 20, LV_LABEL_LONG_MODE_CLIP);
-
-  d.purifier_status = make_label(purifier_card, "Ожидание опроса",
-                                  &theme().muted14);
-  lv_obj_set_pos(d.purifier_status, 14, 184);
-  set_long_label(d.purifier_status, 194, 18, LV_LABEL_LONG_MODE_DOTS);
+  if (has_clock && has_weather && has_purifier) {
+    d.has_clock = d.has_weather = d.has_purifier = true;
+    create_clock_card(d, content);
+    lv_obj_t* row = make_flex_row(content, UI_GAP);
+    lv_obj_set_flex_grow(row, 1);
+    lv_obj_set_width(row, LV_PCT(100));
+    create_weather_card(d, row);
+    create_purifier_card(d, row);
+  } else if (has_weather && has_purifier &&
+             layout.weather.w >= 380 && layout.purifier.w >= 380) {
+    d.has_weather = d.has_purifier = true;
+    create_weather_card(d, content);
+    create_purifier_card(d, content);
+  } else if (has_weather && has_purifier) {
+    d.has_weather = d.has_purifier = true;
+    lv_obj_t* row = make_flex_row(content, UI_GAP);
+    lv_obj_set_flex_grow(row, 1);
+    lv_obj_set_width(row, LV_PCT(100));
+    create_weather_card(d, row);
+    create_purifier_card(d, row);
+  } else if (has_clock) {
+    d.has_clock = true;
+    create_clock_card(d, content);
+  } else if (has_weather) {
+    d.has_weather = true;
+    create_weather_card(d, content);
+  } else if (has_purifier) {
+    d.has_purifier = true;
+    create_purifier_card(d, content);
+  }
 }
 
 void dashboard_update(Dashboard& d, const AppState& state) {
   status_bar_update(d.status, state);
-  const Palette& p = palette();
-  const bool mode_changed = d.last_mode != theme().mode;
 
-  /* Clock + date. */
   char buffer[96];
-  if (state.time.valid) {
-    std::snprintf(buffer, sizeof(buffer), "%02u:%02u",
-                  static_cast<unsigned>(state.time.hour),
-                  static_cast<unsigned>(state.time.minute));
-    set_label_text(d.clock_label, buffer);
-    if (state.time.date_text[0] != '\0') {
-      set_label_text_safe(d.date_label, state.time.date_text);
+
+  if (d.has_clock) {
+    if (state.time.valid) {
+      std::snprintf(buffer, sizeof(buffer), "%02u:%02u",
+                    static_cast<unsigned>(state.time.hour),
+                    static_cast<unsigned>(state.time.minute));
+      set_label_text(d.clock_label, buffer);
+      lv_obj_remove_flag(d.calendar, LV_OBJ_FLAG_HIDDEN);
+      const std::time_t now = std::time(nullptr);
+      const std::tm* local = std::localtime(&now);
+      if (local != nullptr) {
+        const int year = local->tm_year + 1900;
+        const int month = local->tm_mon + 1;
+        const int day = local->tm_mday;
+        if (year != d.calendar_year || month != d.calendar_month ||
+            day != d.calendar_day || state.date_format != d.calendar_format) {
+          rebuild_clock_calendar(d, date_to_calendar(year, month, day),
+                                 state.date_format);
+        }
+      }
     } else {
-      set_label_text(d.date_label, "Дата не получена");
+      /* System wall clock is not synced yet (offline/rescue): never show a
+       * 1970 calendar; keep the clock placeholder and wait for time.valid. */
+      set_label_text(d.clock_label, "00:00");
+      set_label_text(d.month_label, "Время не получено");
+      set_label_text(d.weekday_label, "");
+      lv_obj_add_flag(d.calendar, LV_OBJ_FLAG_HIDDEN);
     }
-  } else {
-    set_label_text(d.clock_label, "--:--");
-    set_label_text(d.date_label, "Время не получено");
+    if (state.note_enabled && state.note[0] != '\0') {
+      set_label_text_safe(d.note_label, state.note);
+    } else {
+      format_night_hint(state, buffer, sizeof(buffer));
+      set_label_text_safe(d.note_label, buffer);
+    }
   }
 
-  /* Weather. */
-  const bool weather_valid = state.weather.valid;
-  if (weather_valid) {
-    std::snprintf(buffer, sizeof(buffer), "%d°",
-                  static_cast<int>(state.weather.temp_c));
-    set_label_text(d.weather_temp, buffer);
-    set_label_text_safe(d.weather_icon,
-                        weather_symbol(state.weather.weather_code));
-    set_label_text_safe(d.weather_condition,
-                        state.weather.condition[0] != '\0'
-                            ? state.weather.condition
-                            : "Без данных");
-    std::snprintf(buffer, sizeof(buffer), "Ощущается как %d°",
-                  static_cast<int>(state.weather.feels_like_c));
-    set_label_text(d.weather_feels, buffer);
-
-    if (state.weather.humidity >= 0) {
-      std::snprintf(buffer, sizeof(buffer), "%d%%",
-                    static_cast<int>(state.weather.humidity));
+  if (d.has_weather) {
+    const WeatherInfo& weather = state.weather;
+    const bool valid = weather.valid;
+    if (valid) {
+      std::snprintf(buffer, sizeof(buffer), "%d°",
+                    static_cast<int>(weather.temp_c));
+      set_label_text(d.weather_temp, buffer);
+      set_label_text_safe(d.weather_condition,
+                          weather.condition[0] != '\0' ? weather.condition
+                                                       : "Без данных");
+      std::snprintf(buffer, sizeof(buffer), "Ощущается как %d°",
+                    static_cast<int>(weather.feels_like_c));
+      set_label_text(d.weather_feels, buffer);
+      if (weather.humidity >= 0) {
+        std::snprintf(buffer, sizeof(buffer), "%d",
+                      static_cast<int>(weather.humidity));
+      } else {
+        std::snprintf(buffer, sizeof(buffer), "--");
+      }
       set_label_text(d.weather_humidity, buffer);
-    } else {
-      set_label_text(d.weather_humidity, "--%");
-    }
-
-    if (state.weather.wind_ms >= 0) {
-      std::snprintf(buffer, sizeof(buffer), "%d м/с",
-                    static_cast<int>(state.weather.wind_ms));
+      if (weather.wind_ms >= 0) {
+        std::snprintf(buffer, sizeof(buffer), "%d",
+                      static_cast<int>(weather.wind_ms));
+      } else {
+        std::snprintf(buffer, sizeof(buffer), "--");
+      }
       set_label_text(d.weather_wind, buffer);
+      if (weather.aqi >= 0) {
+        std::snprintf(buffer, sizeof(buffer), "%d",
+                      static_cast<int>(weather.aqi));
+        set_label_text(d.aqi_value, buffer);
+        set_text_role_if_changed(d.aqi_value, aqi_role(weather.aqi));
+      } else {
+        set_label_text(d.aqi_value, "--");
+        set_text_role_if_changed(d.aqi_value, UiColorRole::Muted);
+      }
     } else {
-      set_label_text(d.weather_wind, "-- м/с");
+      set_label_text(d.weather_temp, "--°");
+      set_label_text_safe(d.weather_condition,
+                          weather.status[0] != '\0' ? weather.status
+                                                    : "Нет данных");
+      set_label_text(d.weather_feels, "Ощущается как --°");
+      set_label_text(d.weather_humidity, "--");
+      set_label_text(d.weather_wind, "--");
+      set_label_text(d.aqi_value, "--");
+      set_text_role_if_changed(d.aqi_value, UiColorRole::Muted);
     }
 
-    if (state.weather.aqi >= 0) {
-      std::snprintf(buffer, sizeof(buffer), "AQI %d",
-                    static_cast<int>(state.weather.aqi));
-      set_label_text(d.aqi_label, buffer);
-      set_label_text_safe(d.aqi_pill_label, aqi_text(state.weather.aqi));
-    } else {
-      set_label_text(d.aqi_label, "AQI --");
-      set_label_text(d.aqi_pill_label, "нет данных");
+    const char* weather_glyph =
+        weather_icon_glyph(valid ? weather.condition : "");
+    set_label_text(d.weather_icon, weather_glyph);
+    const int32_t icon_pad = weather_icon_pad_top(weather_glyph);
+    if (lv_obj_get_style_pad_top(d.weather_icon, 0) != icon_pad) {
+      lv_obj_set_style_pad_top(d.weather_icon, icon_pad, 0);
     }
 
-    if (state.weather.updated_uptime_s != 0) {
-      format_age(state.uptime_s, state.weather.updated_uptime_s, buffer,
-                 sizeof(buffer), "Обновлено ");
-    } else {
-      std::snprintf(buffer, sizeof(buffer), "Обновлено только что");
+    char stale_buffer[32] = {};
+    const char* status_text = "Актуально";
+    UiColorRole weather_status_role = UiColorRole::Green;
+    if (!valid) {
+      status_text = "нет связи";
+      weather_status_role = UiColorRole::Red;
+    } else if (format_freshness(state.uptime_s, weather.updated_uptime_s,
+                                stale_buffer, sizeof(stale_buffer))) {
+      status_text = stale_buffer;
+      weather_status_role = UiColorRole::Amber;
     }
-    set_label_text(d.weather_updated, buffer);
-  } else {
-    set_label_text(d.weather_temp, "--°");
-    set_label_text(d.weather_icon, "");
-    set_label_text_safe(d.weather_condition,
-                        state.weather.status[0] != '\0'
-                            ? state.weather.status
-                            : "Нет данных");
-    set_label_text(d.weather_feels, "Ощущается как --°");
-    set_label_text(d.weather_humidity, "--%");
-    set_label_text(d.weather_wind, "-- м/с");
-    set_label_text(d.aqi_label, "AQI --");
-    set_label_text(d.aqi_pill_label, "нет данных");
-    set_label_text_safe(d.weather_updated,
-                        state.weather.status[0] != '\0'
-                            ? state.weather.status
-                            : "Нет данных");
+    set_label_text_safe(d.weather_status_label, status_text);
+    set_text_role_if_changed(d.weather_status_label, weather_status_role);
+    set_bg_role_if_changed(d.weather_status_dot, weather_status_role);
   }
 
-  if (mode_changed || weather_valid != d.last_weather_valid ||
-      state.weather.aqi != d.last_aqi) {
-    const bool air_valid = weather_valid && state.weather.aqi >= 0;
-    const lv_color_t air = air_valid ? aqi_color(state.weather.aqi) : p.muted;
-    lv_obj_set_style_bg_color(d.aqi_dot, air, 0);
-    lv_obj_set_style_bg_color(d.aqi_pill, air, 0);
-    lv_obj_set_style_text_color(d.aqi_pill_label,
-                                air_valid ? p.dark_text : p.text, 0);
-    d.last_weather_valid = weather_valid;
-    d.last_aqi = state.weather.aqi;
-  }
+  if (d.has_purifier) {
+    const ExternalInfo& ext = state.external;
 
-  set_label_text_safe(d.note_label,
-                      state.note[0] != '\0' ? state.note : "Нет заметки");
-
-  /* ---------------------------------------------------------- purifier */
-  const ExternalInfo& ext = state.external;
-  const int band = ext.valid ? purifier_band(ext.pm25) : 0;
-
-  if (ext.valid && ext.temperature_valid) {
-    std::snprintf(buffer, sizeof(buffer), "%d°",
-                  static_cast<int>(ext.temperature));
+    if (ext.valid && ext.temperature_valid) {
+      std::snprintf(buffer, sizeof(buffer), "%d°",
+                    static_cast<int>(ext.temperature));
+    } else {
+      std::snprintf(buffer, sizeof(buffer), "--°");
+    }
     set_label_text(d.purifier_temp, buffer);
-  } else {
-    set_label_text(d.purifier_temp, "--°");
-  }
 
-  if (ext.valid && ext.humidity_valid) {
-    std::snprintf(buffer, sizeof(buffer), "%d%%",
-                  static_cast<int>(ext.humidity));
+    if (ext.valid && ext.humidity_valid) {
+      std::snprintf(buffer, sizeof(buffer), "%d",
+                    static_cast<int>(ext.humidity));
+    } else {
+      std::snprintf(buffer, sizeof(buffer), "--");
+    }
     set_label_text(d.purifier_humidity, buffer);
-  } else {
-    set_label_text(d.purifier_humidity, "--%");
-  }
 
-  if (ext.valid && ext.pm25 >= 0) {
-    std::snprintf(buffer, sizeof(buffer), "%d", static_cast<int>(ext.pm25));
+    if (ext.valid && ext.pm25 >= 0) {
+      std::snprintf(buffer, sizeof(buffer), "%d",
+                    static_cast<int>(ext.pm25));
+    } else {
+      std::snprintf(buffer, sizeof(buffer), "--");
+    }
     set_label_text(d.purifier_pm, buffer);
-  } else {
-    set_label_text(d.purifier_pm, "--");
-  }
+    set_text_role_if_changed(
+        d.purifier_pm, pm25_role(ext.valid ? ext.pm25 : -1));
 
-  if (!ext.enabled) {
-    set_label_text(d.purifier_mode, "Выключено");
-    set_label_text(d.purifier_status, "Опрос выключен");
-  } else if (!ext.configured) {
-    set_label_text(d.purifier_mode, "Не настроено");
-    set_label_text(d.purifier_status, "Задайте IP и токен");
-  } else if (ext.valid) {
-    if (ext.power_valid && !ext.power) {
-      set_label_text(d.purifier_mode, "Выключен");
-    } else {
-      size_t used = 0;
-      buffer[0] = '\0';
-      if (ext.mode >= 0) {
-        const int written = std::snprintf(
-            buffer, sizeof(buffer), "%s", miio_mode_text(ext.mode));
-        if (written > 0) used = static_cast<size_t>(written);
-      }
-      if (ext.fan_level >= 0) {
-        const int written = std::snprintf(
-            buffer + used, sizeof(buffer) - used, "%s%d",
-            used > 0 ? " · " : "Вентилятор ", static_cast<int>(ext.fan_level));
-        if (written > 0) used += static_cast<size_t>(written);
-      }
-      if (ext.filter_life >= 0) {
-        std::snprintf(buffer + used, sizeof(buffer) - used, "%sФильтр %d%%",
-                      used > 0 ? " · " : "",
+    if (!ext.enabled) {
+      set_label_text(d.purifier_mode, "Выключено");
+    } else if (!ext.configured) {
+      set_label_text(d.purifier_mode, "Не настроено");
+    } else if (ext.valid) {
+      if (ext.power_valid && !ext.power) {
+        set_label_text(d.purifier_mode, "Выключен");
+      } else {
+        size_t used = 0;
+        buffer[0] = '\0';
+        auto append_part = [&](const char* format, int value) {
+          if (used >= sizeof(buffer) - 1) return;
+          const int written = std::snprintf(
+              buffer + used, sizeof(buffer) - used, format, value);
+          if (written <= 0) return;
+          if (static_cast<size_t>(written) >= sizeof(buffer) - used) {
+            buffer[sizeof(buffer) - 1] = '\0';
+            used = sizeof(buffer) - 1;
+            return;
+          }
+          used += static_cast<size_t>(written);
+        };
+        if (ext.mode >= 0) {
+          const char* mode_text = miio_mode_text(ext.mode);
+          const int written = std::snprintf(buffer, sizeof(buffer), "%s",
+                                            mode_text != nullptr ? mode_text : "");
+          if (written > 0) {
+            used = static_cast<size_t>(written) < sizeof(buffer)
+                       ? static_cast<size_t>(written)
+                       : sizeof(buffer) - 1;
+            buffer[used] = '\0';
+          }
+        }
+        if (ext.fan_level >= 0) {
+          if (used > 0) {
+            append_part(" · %d", static_cast<int>(ext.fan_level));
+          } else {
+            const char* text = "Вентилятор";
+            const int written = std::snprintf(buffer, sizeof(buffer), "%s",
+                                              text);
+            if (written > 0) {
+              used = static_cast<size_t>(written) < sizeof(buffer)
+                         ? static_cast<size_t>(written)
+                         : sizeof(buffer) - 1;
+              buffer[used] = '\0';
+              append_part(" %d", static_cast<int>(ext.fan_level));
+            }
+          }
+        }
+        if (ext.filter_life >= 0) {
+          append_part(used > 0 ? " · Фильтр %d%%" : "Фильтр %d%%",
                       static_cast<int>(ext.filter_life));
+        }
+        if (buffer[0] == '\0') {
+          std::snprintf(buffer, sizeof(buffer), "Фильтр --");
+        }
+        set_label_text(d.purifier_mode, buffer);
       }
-      if (buffer[0] == '\0') {
-        std::snprintf(buffer, sizeof(buffer), "Фильтр --");
-      }
-      set_label_text(d.purifier_mode, buffer);
-    }
-
-    if (ext.online) {
-      format_age(state.uptime_s, ext.updated_uptime_s, buffer, sizeof(buffer),
-                 "Обновлено ");
-      set_label_text(d.purifier_status, buffer);
-    } else if (state.uptime_s >= ext.updated_uptime_s &&
-               state.uptime_s - ext.updated_uptime_s >= 60U) {
-      std::snprintf(buffer, sizeof(buffer), "Нет связи · %u мин",
-                    static_cast<unsigned>(
-                        (state.uptime_s - ext.updated_uptime_s) / 60U));
-      set_label_text(d.purifier_status, buffer);
     } else {
-      set_label_text(d.purifier_status, "Нет связи");
+      set_label_text_safe(d.purifier_mode,
+                          ext.status[0] != '\0' ? ext.status : "Ожидание опроса");
     }
-  } else {
-    set_label_text_safe(d.purifier_mode,
-                        ext.status[0] != '\0' ? ext.status : "Ожидание опроса");
-    set_label_text(d.purifier_status, "Ещё не опрашивался");
-  }
 
-  if (mode_changed || band != d.last_purifier_band ||
-      ext.online != d.last_purifier_online ||
-      ext.enabled != d.last_purifier_enabled ||
-      ext.configured != d.last_purifier_configured) {
-    const lv_color_t pm_color = purifier_color(band);
-    lv_obj_set_style_text_color(d.purifier_pm, pm_color, 0);
-    lv_obj_set_style_bg_color(d.purifier_pm_dot, pm_color, 0);
-    lv_color_t dot = p.muted;
-    if (ext.enabled && ext.configured) {
-      dot = ext.online ? p.green : (ext.valid ? p.amber : p.red);
+    char stale_buffer[32] = {};
+    const bool stale = ext.valid &&
+        format_freshness(state.uptime_s, ext.updated_uptime_s, stale_buffer,
+                         sizeof(stale_buffer));
+    const char* state_text = "Норма";
+    UiColorRole state_color = UiColorRole::Green;
+    if (!ext.enabled) {
+      state_text = "Выключено";
+      state_color = UiColorRole::Muted;
+    } else if (!ext.configured) {
+      state_text = "Не настроено";
+      state_color = UiColorRole::Red;
+    } else if (stale) {
+      state_text = stale_buffer;
+      state_color = UiColorRole::Amber;
+    } else if (ext.valid) {
+      if (ext.online) {
+        state_text = "Норма";
+        state_color = UiColorRole::Green;
+      } else {
+        state_text = "Нет связи";
+        state_color = UiColorRole::Red;
+      }
+    } else {
+      state_text = ext.status[0] != '\0' ? ext.status : "Ожидание опроса";
+      state_color = UiColorRole::Amber;
     }
-    lv_obj_set_style_bg_color(d.purifier_dot, dot, 0);
-    d.last_purifier_band = band;
-    d.last_purifier_online = ext.online;
-    d.last_purifier_enabled = ext.enabled;
-    d.last_purifier_configured = ext.configured;
+    set_label_text_safe(d.purifier_state, state_text);
+    set_text_role_if_changed(d.purifier_state, state_color);
+    set_bg_role_if_changed(d.purifier_dot, state_color);
   }
-
-  if (mode_changed) {
-    lv_obj_set_style_text_color(d.date_label, p.muted, 0);
-  }
-
-  d.last_mode = theme().mode;
 }
+
+#ifdef TABLO_UI_TEST
+int dashboard_calendar_rows(int year, int month, int day) {
+  return date_to_calendar(year, month, day).rows;
+}
+
+void dashboard_set_calendar_date(Dashboard& dash, int year, int month, int day,
+                                 DateFormat format) {
+  rebuild_clock_calendar(dash, date_to_calendar(year, month, day), format);
+}
+#endif
 
 }  // namespace ui
 }  // namespace tablo

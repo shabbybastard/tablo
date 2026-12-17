@@ -72,19 +72,10 @@ bool gt911_probe(uint8_t addr) {
                 id[2] >= 0x20 && id[2] < 0x7F ? id[2] : '.',
                 id[3] >= 0x20 && id[3] < 0x7F ? id[3] : '.');
 
-  // A floating or absent bus usually reads all 0x00 or all 0xFF. Any real
-  // response means something acknowledged the GT911 register layout.
-  bool all_zero = true;
-  bool all_ff = true;
-  for (size_t i = 0; i < sizeof(id); ++i) {
-    if (id[i] != 0x00) {
-      all_zero = false;
-    }
-    if (id[i] != 0xFF) {
-      all_ff = false;
-    }
-  }
-  return !all_zero && !all_ff;
+  // GT911 reports product id "911\0" (some variants pad with "9110").
+  // Requiring the ASCII prefix rejects a floating bus or a different I2C chip
+  // that happens to acknowledge the address.
+  return id[0] == '9' && id[1] == '1' && id[2] == '1';
 }
 
 uint16_t clamp_coord(uint16_t value, int max_value) {

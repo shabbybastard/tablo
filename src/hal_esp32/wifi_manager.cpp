@@ -6,8 +6,10 @@
 #include <cstring>
 
 #include "core/settings_validate.h"
+#include "watchdog.h"
 #include "display.h"
 #include "log_ring.h"
+#include "net_auth.h"
 #include "qemu.h"
 
 namespace tablo {
@@ -30,28 +32,25 @@ String html_escape(const String& in) {
 }
 
 bool portal_same_origin(const String& origin, const String& host) {
-  String request_host = host;
-  const int port = request_host.lastIndexOf(':');
-  if (port > 0 && request_host.indexOf(':') == port) {
-    request_host = request_host.substring(0, port);
-  }
-  String canonical = WiFi.softAPIP().toString();
+  String request_host;
+  if (!net_auth::parse_authority_host(host, request_host)) return false;
+  String canonical = net_auth::normalize_host_token(WiFi.softAPIP().toString());
   if (canonical.length() == 0 || canonical == "0.0.0.0") {
     canonical = "192.168.4.1";
   }
-  if (!request_host.equalsIgnoreCase(canonical)) return false;
+  const String canonical_v6 =
+      net_auth::normalize_host_token(WiFi.softAPlinkLocalIPv6().toString());
+  const bool allowed =
+      request_host.equalsIgnoreCase(canonical) ||
+      (canonical_v6.length() != 0 && canonical_v6 != "::" &&
+       canonical_v6 != "0:0:0:0:0:0:0:0" &&
+       request_host.equalsIgnoreCase(canonical_v6));
+  if (!allowed) return false;
   if (origin.length() == 0) return true;  // curl/API clients still need CSRF
   if (origin == "null") return false;
-  const int scheme = origin.indexOf("://");
-  if (scheme <= 0) return false;
-  String origin_host = origin.substring(scheme + 3);
-  const int slash = origin_host.indexOf('/');
-  if (slash >= 0) origin_host = origin_host.substring(0, slash);
-  const int origin_port = origin_host.lastIndexOf(':');
-  if (origin_port > 0 && origin_host.indexOf(':') == origin_port) {
-    origin_host = origin_host.substring(0, origin_port);
-  }
-  return origin_host.equalsIgnoreCase(canonical);
+  const String origin_host = net_auth::origin_host(origin);
+  if (origin_host.length() == 0) return false;
+  return origin_host.equalsIgnoreCase(request_host);
 }
 
 String portal_page(const Settings& settings, const String& csrf_token,
@@ -88,8 +87,8 @@ String portal_page(const Settings& settings, const String& csrf_token,
           "<input name=admin_pass type=password maxlength=63 required>";
   page += "<button type=submit>Сохранить и перезагрузить</button></form>";
   page += F("<p><small>Пароль администратора нужен для /config, /update и /logs. "
-            "Он хранится только в NVS устройства. Открытая точка доступа нужна только "
-            "для настройки.</small></p>");
+            "Он хранится только в NVS устройства. Точка доступа Wi-Fi защищена "
+            "WPA2 и случайным паролем, который показывается на экране.</small></p>");
   page += F("<p><small>В rescue-режиме recovery-сервер доступен на "
             "http://192.168.4.1:81/update — портал на :80 его не блокирует.</small></p>"
             "</main></body></html>");
@@ -191,6 +190,7 @@ void WifiManager::begin_station() {
   const Settings settings = settings_.get();
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  // Keep the radio awake so the web UI and OTA do not stall on modem sleep.
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(settings.wifi_ssid, settings.wifi_password);
@@ -222,6 +222,7 @@ void WifiManager::loop() {
 void WifiManager::start_portal() {
   start_portal_async(true);
   while (portal_active_) {
+    watchdog_kick(WatchdogTask::Main);
     portal_loop();
   }
 }
@@ -260,6 +261,7 @@ void WifiManager::start_portal_async(bool show_display) {
 }
 
 void WifiManager::portal_loop() {
+  watchdog_kick_current();
   dns_.processNextRequest();
   portal_.handleClient();
   delay(2);
@@ -275,7 +277,7 @@ void WifiManager::handle_save() {
   if ((fetch_site.length() != 0 && fetch_site != "same-origin" &&
        fetch_site != "none") ||
       !portal_same_origin(portal_.header("Origin"), portal_.hostHeader()) ||
-      portal_.arg("csrf") != String(portal_token_)) {
+      !net_auth::constant_time_equals(portal_.arg("csrf"), portal_token_)) {
     portal_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
     return;
   }
@@ -311,11 +313,6 @@ void WifiManager::handle_save() {
                  portal_page(settings, portal_token_, "Укажите SSID"));
     return;
   }
-  if (pass.length() == 0 && std::strcmp(ssid.c_str(), settings.wifi_ssid) != 0) {
-    portal_.send(400, "text/html; charset=utf-8",
-                 portal_page(settings, portal_token_, "Для новой сети нужен пароль Wi-Fi"));
-    return;
-  }
   if (admin_user.length() == 0) {
     portal_.send(400, "text/html; charset=utf-8",
                  portal_page(settings, portal_token_, "Укажите admin user"));
@@ -332,11 +329,16 @@ void WifiManager::handle_save() {
     return;
   }
 
+  const bool ssid_changed =
+      std::strcmp(ssid.c_str(), settings.wifi_ssid) != 0;
   std::strncpy(settings.wifi_ssid, ssid.c_str(), sizeof(settings.wifi_ssid) - 1);
   settings.wifi_ssid[sizeof(settings.wifi_ssid) - 1] = '\0';
   if (pass.length() > 0) {
     std::strncpy(settings.wifi_password, pass.c_str(), sizeof(settings.wifi_password) - 1);
     settings.wifi_password[sizeof(settings.wifi_password) - 1] = '\0';
+  } else if (ssid_changed) {
+    // Empty password for a newly selected SSID means an open network.
+    settings.wifi_password[0] = '\0';
   }
   std::strncpy(settings.admin_user, admin_user.c_str(), sizeof(settings.admin_user) - 1);
   settings.admin_user[sizeof(settings.admin_user) - 1] = '\0';

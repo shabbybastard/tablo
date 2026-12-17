@@ -48,6 +48,14 @@
       background: #000;
       box-shadow: inset 0 0 0 1px #000, inset 0 0 24px rgba(0,0,0,.7);
     }
+    body.real-size .screen-wrap {
+      width: 9cm;
+      height: 9cm;
+    }
+    body.real-size .stage {
+      padding: 12px;
+      border-radius: 20px;
+    }
     canvas#screen {
       display: block;
       width: 480px !important;
@@ -70,6 +78,31 @@
     .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
     .hint { color: var(--muted); font-size: 11px; }
     .hint b { color: #c7d2de; font-weight: 600; }
+    .layouts {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      max-width: 520px;
+    }
+    .layouts button {
+      padding: 7px 12px;
+      border-radius: 9px;
+      border: 1px solid #2a3745;
+      background: #121820;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .layouts button:hover { color: var(--text); border-color: #3c4d5e; }
+    .layouts button.pager { padding: 7px 10px; font-size: 14px; line-height: 1; }
+    .layouts button.active {
+      color: #06202b;
+      background: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
     #overlay {
       position: fixed;
       inset: 0;
@@ -83,6 +116,22 @@
       text-align: center;
       padding: 24px;
     }
+    body.real-size canvas#screen {
+      width: 9cm !important;
+      height: 9cm !important;
+    }
+    .sizes { display: flex; gap: 8px; align-items: center; }
+    .sizes button {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid #2a3745;
+      background: #121820;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .sizes button.active { color: #06202b; background: var(--accent); border-color: var(--accent); font-weight: 600; }
     #overlay.visible { display: flex; }
     #overlay code { color: var(--accent); }
   </style>
@@ -92,6 +141,10 @@
     <span class="dot"></span>
     <strong>tablo</strong>
     <span>480 × 480 · WAVESHARE-STYLE PREVIEW</span>
+    <span class="sizes" id="sizes">
+      <button type="button" data-size="real" class="active">1:1 · 9 см</button>
+      <button type="button" data-size="full">480 px</button>
+    </span>
   </div>
 
   <div class="stage">
@@ -100,8 +153,19 @@
     </div>
   </div>
 
+  <div class="layouts" id="layouts">
+    <button type="button" class="pager" data-step="-1" title="Предыдущая страница">‹</button>
+    <button type="button" class="pager" data-step="1" title="Следующая страница">›</button>
+  </div>
+
+  <div class="layouts" id="freshness" title="Время последнего обновления данных">
+    <button type="button" data-freshness="0" class="active">Свежее</button>
+    <button type="button" data-freshness="1">5 мин назад</button>
+    <button type="button" data-freshness="2">1 ч назад</button>
+  </div>
+
   <div class="hint">
-    drag / swipe · <b>версия</b> открывает OTA-модалку · изменения <code>tablo.wasm</code> перезагружают страницу
+    drag / swipe листает страницы · <b>версия</b> открывает OTA-модалку · изменения <code>tablo.wasm</code> перезагружают страницу
   </div>
 
   <div id="overlay">
@@ -121,11 +185,60 @@
       onRuntimeInitialized: function () {
         window.__tabloLoaded = true;
         hideOverlay();
+        if (window.tabloApplyFreshness) window.tabloApplyFreshness();
       }
     };
 
     function showOverlay() { document.getElementById('overlay').classList.add('visible'); }
     function hideOverlay() { document.getElementById('overlay').classList.remove('visible'); }
+
+    window.tabloStepPage = function (delta) {
+      if (!window.__tabloLoaded ||
+          typeof Module._tablo_preview_step_page !== 'function') return;
+      Module._tablo_preview_step_page(delta);
+    };
+
+    document.getElementById('layouts').addEventListener('click', function (event) {
+      var step = event.target.closest('button[data-step]');
+      if (step) {
+        window.tabloStepPage(Number(step.getAttribute('data-step')));
+      }
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowLeft') window.tabloStepPage(-1);
+      if (event.key === 'ArrowRight') window.tabloStepPage(1);
+    });
+
+    (function freshnessControl() {
+      var mode = 0;
+      try {
+        var stored = localStorage.getItem('tabloPreviewFreshness');
+        if (stored === '1' || stored === '2') mode = Number(stored);
+      } catch (e) {}
+      var buttons = document.querySelectorAll('#freshness button');
+      function render(activeMode) {
+        for (var i = 0; i < buttons.length; i++) {
+          buttons[i].classList.toggle('active',
+            buttons[i].getAttribute('data-freshness') === String(activeMode));
+        }
+      }
+      window.tabloFreshnessMode = mode;
+      window.tabloApplyFreshness = function () {
+        if (!window.__tabloLoaded ||
+            typeof Module._tablo_preview_set_freshness !== 'function') return;
+        Module._tablo_preview_set_freshness(Number(window.tabloFreshnessMode));
+      };
+      render(mode);
+      document.getElementById('freshness').addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-freshness]');
+        if (!button) return;
+        window.tabloFreshnessMode = Number(button.getAttribute('data-freshness'));
+        render(window.tabloFreshnessMode);
+        try { localStorage.setItem('tabloPreviewFreshness', String(window.tabloFreshnessMode)); } catch (e) {}
+        window.tabloApplyFreshness();
+      });
+    })();
 
     // The WASM HAL calls this when the brightness slider moves.
     window.tabloSetBrightness = function (percent) {
@@ -135,6 +248,28 @@
       var factor = p <= 0 ? 0 : 0.14 + 0.86 * ((p - 1) / 99);
       canvas.style.filter = 'brightness(' + factor.toFixed(3) + ')';
     };
+
+    (function screenSize() {
+      var stored = null;
+      try { stored = localStorage.getItem('tabloPreviewSize'); } catch (e) {}
+      var real = stored !== 'full';
+      document.body.classList.toggle('real-size', real);
+      var buttons = document.querySelectorAll('#sizes button');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].classList.toggle('active',
+          (buttons[i].getAttribute('data-size') === 'real') === real);
+      }
+      document.getElementById('sizes').addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-size]');
+        if (!button) return;
+        var isReal = button.getAttribute('data-size') === 'real';
+        document.body.classList.toggle('real-size', isReal);
+        try { localStorage.setItem('tabloPreviewSize', isReal ? 'real' : 'full'); } catch (e) {}
+        for (var j = 0; j < buttons.length; j++) {
+          buttons[j].classList.toggle('active', buttons[j] === button);
+        }
+      });
+    })();
 
     (function autoReload() {
       var signature = null;
@@ -179,6 +314,7 @@
 
       probe();
     })();
+
   </script>
   <script src="tablo.js"></script>
 </body>

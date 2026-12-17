@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstring>
 
-#if !defined(TABLO_PREVIEW)
+#if !defined(TABLO_PREVIEW) && !defined(TABLO_UI_TEST)
 #if defined(__has_include)
 #if __has_include("secrets.h")
 #include "secrets.h"

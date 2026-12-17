@@ -5,6 +5,7 @@
 #include <lvgl.h>
 
 #include <atomic>
+#include <mutex>
 
 #include "core/state_store.h"
 #include "log_ring.h"
@@ -15,12 +16,21 @@ namespace tablo {
 namespace {
 std::atomic<bool> g_render_paused{false};
 std::atomic<bool> g_render_started{false};
+std::mutex g_pause_mutex;
+int g_render_pause_depth = 0;  // guarded by g_pause_mutex
 SemaphoreHandle_t g_render_ack = nullptr;
 }  // namespace
 
 bool render_pause() {
   if (!g_render_started.load(std::memory_order_acquire)) {
     return true;  // no LVGL task exists (display init failed)
+  }
+  // Serialize all owners: a second caller waits until the first pause has
+  // been acknowledged by the render task, then joins the same paused state.
+  std::lock_guard<std::mutex> lock(g_pause_mutex);
+  if (g_render_pause_depth > 0) {
+    ++g_render_pause_depth;
+    return true;
   }
   if (g_render_ack == nullptr) {
     return false;
@@ -35,13 +45,23 @@ bool render_pause() {
     g_render_paused.store(false, std::memory_order_release);
     return false;
   }
+  g_render_pause_depth = 1;
   return true;
 }
 
-void render_resume() { g_render_paused.store(false, std::memory_order_release); }
+void render_resume() {
+  if (!g_render_started.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lock(g_pause_mutex);
+  if (g_render_pause_depth <= 0) return;
+  --g_render_pause_depth;
+  if (g_render_pause_depth == 0) {
+    g_render_paused.store(false, std::memory_order_release);
+  }
+}
 
 namespace {
 void render_task(void*) {
+  watchdog_attach_current(WatchdogTask::Render);
   uint32_t last_ui = 0;
   uint32_t last_stack_log = 0;
   while (true) {
@@ -56,7 +76,7 @@ void render_task(void*) {
       last_ui = millis();
       ui_update(g_state.snapshot());
     }
-    if (millis() - last_stack_log > 10000U) {
+    if (millis() - last_stack_log > 60000U) {
       last_stack_log = millis();
       LOGI("render: stack free %u",
            static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));

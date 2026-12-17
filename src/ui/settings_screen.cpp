@@ -3,9 +3,8 @@
 #include <cstdio>
 
 #include "core/platform.h"
-#include "fonts/fonts.h"
-#include "settings_tabs.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
@@ -21,7 +20,7 @@ void brightness_changed_cb(lv_event_t* event) {
   int value = lv_slider_get_value(settings->slider);
   value = clamp_brightness_percent(static_cast<uint8_t>(value));
   char buffer[12];
-  std::snprintf(buffer, sizeof(buffer), "%d%%", value);
+  std::snprintf(buffer, sizeof(buffer), "%d", value);
   set_label_text(settings->brightness_value, buffer);
 
   settings->brightness_override = true;
@@ -44,123 +43,94 @@ void night_changed_cb(lv_event_t* event) {
   platform().setNightMode(enabled);
 }
 
-}  // namespace
+/** Brightness block: caption, metric value and the slider underneath. */
+void make_brightness_block(SettingsScreen& s, lv_obj_t* panel) {
+  lv_obj_t* block = make_flex_column(panel, UI_GAP_INLINE);
+  lv_obj_set_width(block, LV_PCT(100));
+  lv_obj_set_style_pad_bottom(block, UI_BLOCK_BOTTOM_PAD, 0);
 
-lv_obj_t* make_nav_row(lv_obj_t* parent, int32_t y, const char* caption,
-                       lv_event_cb_t callback, SettingsScreen* s,
-                       lv_obj_t** summary) {
-  lv_obj_t* button = lv_button_create(parent);
-  lv_obj_remove_style_all(button);
-  lv_obj_add_style(button, &theme().button_ghost, 0);
-  lv_obj_add_style(button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
-  lv_obj_set_pos(button, 20, y);
-  lv_obj_set_size(button, 416, 42);
-  lv_obj_set_style_shadow_width(button, 0, 0);
-  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
-  if (callback != nullptr) {
-    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, s);
+  lv_obj_t* header = make_flex_row(block, UI_GAP_INLINE);
+  lv_obj_set_width(header, LV_PCT(100));
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END,
+                        LV_FLEX_ALIGN_START);
+  lv_obj_t* caption = make_label(header, "Яркость", nullptr);
+  lv_obj_set_style_text_font(caption, UI_FONT_BODY, 0);
+  set_text_role(caption, UiColorRole::Text);
+  lv_obj_t* unit = nullptr;
+  make_value_unit(header, &s.brightness_value, &unit, "80", "%",
+                  UiValueScale::Body);
+  lv_obj_set_style_text_font(s.brightness_value, UI_FONT_BODY, 0);
+  set_text_role(s.brightness_value, UiColorRole::Accent);
+  if (unit != nullptr) {
+    lv_obj_set_style_text_font(unit, UI_FONT_BODY, 0);
+    set_text_role(unit, UiColorRole::Accent);
+    /* Both sides are BODY here, so no baseline lift is needed. */
+    lv_obj_set_style_pad_bottom(unit, 0, 0);
   }
 
-  lv_obj_t* label = make_label(button, caption, &theme().text18);
-  lv_obj_set_pos(label, 10, 9);
-  lv_obj_set_size(label, 180, 26);
-  lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
-
-  *summary = make_label(button, "", &theme().muted14);
-  lv_obj_set_pos(*summary, 180, 11);
-  lv_obj_set_size(*summary, 196, 22);
-  lv_obj_set_style_text_align(*summary, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_label_set_long_mode(*summary, LV_LABEL_LONG_MODE_DOTS);
-
-  lv_obj_t* arrow = make_label(button, ">", &theme().accent14);
-  lv_obj_set_pos(arrow, 386, 10);
-  lv_obj_set_size(arrow, 20, 22);
-  lv_obj_set_style_text_align(arrow, LV_TEXT_ALIGN_RIGHT, 0);
-  return button;
-}
-
-void settings_create(SettingsScreen& s, lv_event_cb_t version_cb,
-                     lv_event_cb_t gesture_cb, lv_event_cb_t menu_cb,
-                     lv_event_cb_t schedule_cb,
-                     lv_event_cb_t brightness_cb) {
-  lv_obj_t* scr = lv_obj_create(nullptr);
-  lv_obj_remove_style_all(scr);
-  lv_obj_add_style(scr, &theme().screen, 0);
-  remove_flags(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
-  if (gesture_cb != nullptr) {
-    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, nullptr);
-  }
-  s.screen = scr;
-
-  status_bar_create(s.status, scr, "←", menu_cb, version_cb);
-
-  settings_tabs_create(scr, 0);
-
-  lv_obj_t* panel = make_card(scr, 12, 100, 456, 300);
-
-  lv_obj_t* brightness_caption = make_label(panel, "Яркость",
-                                             &theme().text18);
-  lv_obj_set_pos(brightness_caption, 20, 18);
-  lv_obj_set_size(brightness_caption, 220, 26);
-
-  s.brightness_value = make_label(panel, "80%", &theme().accent18);
-  lv_obj_set_pos(s.brightness_value, 280, 18);
-  lv_obj_set_size(s.brightness_value, 156, 26);
-  lv_obj_set_style_text_align(s.brightness_value, LV_TEXT_ALIGN_RIGHT, 0);
-
-  s.slider = lv_slider_create(panel);
-  lv_obj_set_pos(s.slider, 20, 58);
-  lv_obj_set_size(s.slider, 416, 8);
+  s.slider = lv_slider_create(block);
+  lv_obj_set_width(s.slider, LV_PCT(100));
+  lv_obj_set_height(s.slider, UI_SLIDER_H);
+  lv_obj_set_ext_click_area(s.slider, UI_SLIDER_HIT_PAD);
   lv_slider_set_range(s.slider, 0, 100);
   lv_slider_set_value(s.slider, 80, LV_ANIM_OFF);
   lv_obj_add_style(s.slider, &theme().slider_track, LV_PART_MAIN);
   lv_obj_add_style(s.slider, &theme().slider_indicator, LV_PART_INDICATOR);
   lv_obj_add_style(s.slider, &theme().slider_knob, LV_PART_KNOB);
-  lv_obj_add_event_cb(s.slider, brightness_changed_cb,
-                      LV_EVENT_VALUE_CHANGED, &s);
+  lv_obj_add_event_cb(s.slider, brightness_changed_cb, LV_EVENT_VALUE_CHANGED,
+                      &s);
+}
 
-  make_divider(panel, 20, 92, 416);
+}  // namespace
 
-  lv_obj_t* night_caption = make_label(panel, "Ночной режим",
-                                       &theme().text18);
-  lv_obj_set_pos(night_caption, 20, 114);
-  lv_obj_set_size(night_caption, 260, 26);
+void settings_create(SettingsScreen& s, lv_event_cb_t version_cb,
+                     lv_event_cb_t gesture_cb, lv_event_cb_t menu_cb,
+                     lv_event_cb_t schedule_cb,
+                     lv_event_cb_t brightness_cb) {
+  lv_obj_t* scr = ui_screen();
+  if (gesture_cb != nullptr) {
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, nullptr);
+  }
+  s.screen = scr;
 
-  s.night_switch = lv_switch_create(panel);
-  lv_obj_set_pos(s.night_switch, 390, 112);
-  lv_obj_set_size(s.night_switch, 46, 26);
-  lv_obj_add_style(s.night_switch, &theme().switch_track, LV_PART_MAIN);
-  lv_obj_add_style(s.night_switch, &theme().switch_indicator_off,
-                   LV_PART_INDICATOR);
-  lv_obj_add_style(
-      s.night_switch, &theme().switch_indicator_on,
-      static_cast<lv_style_selector_t>(static_cast<uint32_t>(LV_PART_INDICATOR) |
-                                       static_cast<uint32_t>(LV_STATE_CHECKED)));
-  lv_obj_add_style(s.night_switch, &theme().switch_knob, LV_PART_KNOB);
+  ui_header_tabs(s.status, scr, menu_cb, version_cb, 0);
+
+  lv_obj_t* content = make_flex_column(scr, UI_GAP);
+  lv_obj_set_width(content, LV_PCT(100));
+  lv_obj_set_flex_grow(content, 1);
+
+  lv_obj_t* panel = ui_card(content);
+  lv_obj_set_width(panel, LV_PCT(100));
+  lv_obj_set_flex_grow(panel, 1);
+  lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                        LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+  make_brightness_block(s, panel);
+
+  ui_toggle_row(panel, "Ночной режим", &s.night_switch, night_changed_cb, &s);
   lv_obj_set_style_opa(s.night_switch, LV_OPA_40, LV_STATE_DISABLED);
-  lv_obj_add_event_cb(s.night_switch, night_changed_cb,
-                      LV_EVENT_VALUE_CHANGED, &s);
 
-  s.schedule_button = make_nav_row(panel, 160, "Расписание", schedule_cb, &s,
-                                   &s.schedule_summary);
+  s.schedule_button =
+      ui_list_row(panel, "Расписание", nullptr, schedule_cb, &s,
+                  &s.schedule_summary);
   s.brightness_modes_button =
-      make_nav_row(panel, 204, "Яркость режимов", brightness_cb, &s,
-                   &s.brightness_modes_summary);
+      ui_list_row(panel, "Яркость режимов", nullptr, brightness_cb, &s,
+                  &s.brightness_modes_summary);
 
-  lv_obj_t* hint = make_label(panel,
-                              "0% выключает подсветку · настройки сохраняются",
-                              &theme().muted14);
-  lv_obj_set_pos(hint, 20, 260);
-  lv_obj_set_size(hint, 416, 18);
+  lv_obj_t* hint = make_label(
+      panel, "0% выключает подсветку · настройки сохраняются", nullptr);
+  lv_obj_set_style_text_font(hint, UI_FONT_CAPTION, 0);
+  set_text_role(hint, UiColorRole::MutedDim);
+  lv_obj_set_width(hint, LV_PCT(100));
   lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_DOTS);
 
-  s.footer = make_label(scr, "", &theme().muted14);
-  lv_obj_set_pos(s.footer, 12, 430);
-  lv_obj_set_size(s.footer, 456, 20);
+  s.footer = make_label(content, "", nullptr);
+  lv_obj_set_style_text_font(s.footer, UI_FONT_CAPTION, 0);
+  set_text_role(s.footer, UiColorRole::MutedDim);
+  lv_obj_set_size(s.footer, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_set_style_text_align(s.footer, LV_TEXT_ALIGN_CENTER, 0);
-  lv_label_set_long_mode(s.footer, LV_LABEL_LONG_MODE_DOTS);
+  lv_label_set_long_mode(s.footer, LV_LABEL_LONG_MODE_WRAP);
 }
 
 void settings_update(SettingsScreen& s, const AppState& state) {
@@ -200,7 +170,7 @@ void settings_update(SettingsScreen& s, const AppState& state) {
       s.syncing_slider = false;
     }
     if (!lv_slider_is_dragged(s.slider)) {
-      std::snprintf(buffer, sizeof(buffer), "%d%%", desired_brightness);
+      std::snprintf(buffer, sizeof(buffer), "%d", desired_brightness);
       set_label_text(s.brightness_value, buffer);
     }
   }

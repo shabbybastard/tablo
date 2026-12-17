@@ -5,46 +5,18 @@
 
 #include "core/platform.h"
 #include "core/state_store.h"
-#include "fonts/fonts.h"
+#include "status_bar.h"
 #include "theme.h"
+#include "ui_theme.h"
 #include "widgets.h"
 
 namespace tablo {
 namespace ui {
 namespace {
+constexpr int32_t kRssiWidth = 38;
+constexpr int32_t kSignalWidth = 92;
 
-void style_roller(lv_obj_t* roller) {
-  lv_obj_add_style(roller, &theme().text18, LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(roller, LV_OPA_TRANSP, LV_PART_MAIN);
-  lv_obj_set_style_border_width(roller, 0, LV_PART_MAIN);
-  lv_obj_set_style_pad_all(roller, 0, LV_PART_MAIN);
-  lv_obj_add_style(roller, &theme().text18, LV_PART_SELECTED);
-  lv_obj_add_style(roller, &theme().button_primary, LV_PART_SELECTED);
-  lv_obj_set_style_pad_ver(roller, 6, LV_PART_SELECTED);
-}
-
-void make_primary_button(lv_obj_t* button) {
-  lv_obj_add_style(button, &theme().button_primary, 0);
-  lv_obj_add_style(button, &theme().button_primary_pressed, LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(button, 0, 0);
-  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-void make_ghost_button(lv_obj_t* button) {
-  lv_obj_add_style(button, &theme().button_ghost, 0);
-  lv_obj_add_style(button, &theme().button_ghost_pressed, LV_STATE_PRESSED);
-  lv_obj_set_style_shadow_width(button, 0, 0);
-  remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-void make_primary_label(lv_obj_t* button, const char* text) {
-  lv_obj_t* label = make_label(button, text, nullptr);
-  lv_obj_set_style_text_font(label, &ui_font_18, 0);
-  lv_obj_set_style_text_color(label, palette().dark_text, 0);
-  lv_obj_set_size(label, 190, 24);
-  lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(label);
-}
+/* -------------------------------------------------------- password modal */
 
 struct PasswordModal {
   WifiScreen* screen = nullptr;
@@ -83,70 +55,179 @@ void open_password(WifiScreen& screen, const char* ssid) {
   std::snprintf(modal->ssid, sizeof(modal->ssid), "%s", ssid);
   screen.password_modal = modal;
 
-  modal->overlay = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(modal->overlay);
-  lv_obj_set_pos(modal->overlay, 0, 0);
-  lv_obj_set_size(modal->overlay, 480, 480);
-  lv_obj_set_style_bg_color(modal->overlay, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(modal->overlay, LV_OPA_60, 0);
-  remove_flags(modal->overlay, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(modal->overlay, LV_OBJ_FLAG_CLICKABLE);
-
-  lv_obj_t* panel = make_card(modal->overlay, 10, 10, 460, 460);
-  lv_obj_t* title = make_label(panel, "Пароль Wi-Fi", &theme().text28);
-  lv_obj_set_pos(title, 18, 10);
-  lv_obj_set_size(title, 300, 36);
-
   char subtitle[64] = {};
   std::snprintf(subtitle, sizeof(subtitle), "%s", modal->ssid);
-  lv_obj_t* ssid_label = make_label(panel, subtitle, &theme().muted14);
-  lv_obj_set_pos(ssid_label, 18, 46);
-  lv_obj_set_size(ssid_label, 424, 20);
-  lv_label_set_long_mode(ssid_label, LV_LABEL_LONG_MODE_DOTS);
+  UiTextModalOptions options;
+  options.title = "Пароль Wi-Fi";
+  options.subtitle = subtitle;
+  options.placeholder = "Пароль";
+  options.max_length = 64;
+  options.password = true;
+  UiTextModalWidgets widgets = ui_text_modal(options);
+  modal->overlay = widgets.overlay;
+  modal->textarea = widgets.textarea;
 
-  modal->textarea = lv_textarea_create(panel);
-  lv_obj_set_pos(modal->textarea, 18, 74);
-  lv_obj_set_size(modal->textarea, 424, 48);
-  lv_textarea_set_one_line(modal->textarea, true);
-  lv_textarea_set_password_mode(modal->textarea, true);
-  lv_textarea_set_max_length(modal->textarea, 64);
-  lv_textarea_set_placeholder_text(modal->textarea, "Пароль");
-  lv_obj_add_style(modal->textarea, &theme().text18, 0);
-
-  lv_obj_t* keyboard = lv_keyboard_create(panel);
-  // lv_keyboard's constructor bottom-aligns itself; clear that before
-  // positioning it above the action buttons.
-  lv_obj_set_align(keyboard, LV_ALIGN_DEFAULT);
-  lv_obj_set_pos(keyboard, 10, 132);
-  lv_obj_set_size(keyboard, 440, 260);
-  // The UI font has Cyrillic but not the FontAwesome PUA glyphs used for
-  // backspace/enter; Montserrat 14 contains them.
-  lv_obj_set_style_text_font(keyboard, &lv_font_montserrat_14, 0);
-  lv_keyboard_set_textarea(keyboard, modal->textarea);
-
-  lv_obj_t* cancel = lv_button_create(panel);
-  lv_obj_set_pos(cancel, 18, 404);
-  lv_obj_set_size(cancel, 200, 42);
-  make_ghost_button(cancel);
-  lv_obj_add_event_cb(cancel, password_cancel_cb, LV_EVENT_CLICKED, modal);
-  lv_obj_t* cancel_label = make_label(cancel, "Отмена", &theme().text18);
-  lv_obj_set_size(cancel_label, 190, 24);
-  lv_obj_set_style_text_align(cancel_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(cancel_label);
-
-  lv_obj_t* connect = lv_button_create(panel);
-  lv_obj_set_pos(connect, 242, 404);
-  lv_obj_set_size(connect, 200, 42);
-  make_primary_button(connect);
-  lv_obj_add_event_cb(connect, password_connect_cb, LV_EVENT_CLICKED, modal);
-  make_primary_label(connect, "Подключить");
+  ui_button(widgets.actions, "Отмена", false, password_cancel_cb, modal);
+  ui_button(widgets.actions, "Подключить", true, password_connect_cb, modal);
 }
+
+/* ------------------------------------------------------------- network list */
+
+void apply_row_selection(WifiScreen& wifi) {
+  for (size_t i = 0; i < kMaxWifiScan; ++i) {
+    WifiNetworkRow& item = wifi.rows[i];
+    if (item.row == nullptr) continue;
+    const bool selected = static_cast<uint16_t>(i) == wifi.selected_index;
+    lv_obj_set_style_bg_opa(item.row, selected ? LV_OPA_COVER : LV_OPA_TRANSP,
+                            0);
+    lv_obj_set_style_border_opa(
+        item.row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+  }
+}
+
+void network_row_cb(lv_event_t* event) {
+  auto* wifi = static_cast<WifiScreen*>(lv_event_get_user_data(event));
+  lv_obj_t* row = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+  if (wifi == nullptr || row == nullptr) return;
+  const int index = static_cast<int>(
+      reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)));
+  if (index < 0 || index >= static_cast<int>(kMaxWifiScan)) return;
+  wifi->selected_index = static_cast<uint16_t>(index);
+  apply_row_selection(*wifi);
+}
+
+void create_network_row(WifiScreen& wifi, lv_obj_t* list, uint16_t index) {
+  WifiNetworkRow& item = wifi.rows[index];
+  lv_obj_t* row = lv_obj_create(list);
+  lv_obj_remove_style_all(row);
+  lv_obj_add_flag(row, LV_OBJ_FLAG_EVENT_BUBBLE);
+  lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(row, LV_PCT(100), UI_SELECT_ROW_H);
+  lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_START);
+  lv_obj_set_style_pad_hor(row, UI_GAP, 0);
+  lv_obj_set_style_pad_ver(row, 0, 0);
+  lv_obj_set_style_pad_column(row, UI_GAP_INLINE, 0);
+  lv_obj_set_style_radius(row, UI_RADIUS_INNER, 0);
+  set_bg_role(row, UiColorRole::PanelAlt);
+  lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(row, UI_BORDER_W, 0);
+  set_border_role(row, UiColorRole::Accent);
+  lv_obj_set_style_border_opa(row, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+  remove_flags(row, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scrollbar_mode(row, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_set_user_data(row, reinterpret_cast<void*>(
+                                static_cast<intptr_t>(index)));
+  lv_obj_add_event_cb(row, network_row_cb, LV_EVENT_CLICKED, &wifi);
+  lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+  item.row = row;
+
+  item.dot = make_status_dot(row, UiColorRole::Green);
+  lv_obj_set_style_bg_opa(item.dot, LV_OPA_TRANSP, 0);
+
+  item.ssid = make_label(row, "-", nullptr);
+  lv_obj_set_style_text_font(item.ssid, UI_FONT_BODY, 0);
+  set_text_role(item.ssid, UiColorRole::Text);
+  lv_obj_set_width(item.ssid, 0);
+  lv_obj_set_flex_grow(item.ssid, 1);
+  lv_label_set_long_mode(item.ssid, LV_LABEL_LONG_MODE_DOTS);
+
+  lv_obj_t* status = make_flex_row(row, UI_GAP_INLINE);
+  /* Fixed cluster width: a content-sized flex row is not re-measured when the
+   * RSSI text changes, which used to clip "-63 дБм" down to "м *". */
+  lv_obj_set_width(status, kSignalWidth);
+  lv_obj_set_flex_align(status, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END,
+                        LV_FLEX_ALIGN_START);
+
+  item.rssi = make_label(status, "-", nullptr);
+  lv_obj_set_style_text_font(item.rssi, UI_FONT_BODY, 0);
+  set_text_role(item.rssi, UiColorRole::Muted);
+  lv_obj_set_style_text_align(item.rssi, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_size(item.rssi, kRssiWidth, LV_SIZE_CONTENT);
+
+  lv_obj_t* unit = make_label(status, "дБм", nullptr);
+  lv_obj_set_style_text_font(unit, UI_FONT_CAPTION, 0);
+  set_text_role(unit, UiColorRole::MutedDim);
+  lv_obj_set_style_pad_bottom(unit, UI_UNIT_BASELINE_BODY, 0);
+  lv_obj_set_size(unit, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  item.lock = make_label(status, "*", nullptr);
+  lv_obj_set_style_text_font(item.lock, UI_FONT_CAPTION_BOLD, 0);
+  set_text_role(item.lock, UiColorRole::Muted);
+  lv_obj_set_style_pad_bottom(item.lock, UI_UNIT_BASELINE_BODY, 0);
+  lv_obj_set_size(item.lock, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+}
+
+void update_connection_dots(WifiScreen& wifi, const AppState& state) {
+  const size_t count = state.wifi_scan.count;
+  for (size_t i = 0; i < kMaxWifiScan; ++i) {
+    WifiNetworkRow& item = wifi.rows[i];
+    if (item.row == nullptr) continue;
+    const bool connected =
+        i < count && state.wifi_connected && state.wifi_ssid[0] != '\0' &&
+        std::strcmp(state.wifi_ssid, state.wifi_scan.entries[i].ssid) == 0;
+    lv_obj_set_style_bg_opa(item.dot, connected ? LV_OPA_COVER : LV_OPA_TRANSP,
+                            0);
+    if (connected) set_bg_role_if_changed(item.dot, UiColorRole::Green);
+  }
+}
+
+void rebuild_networks(WifiScreen& wifi, const AppState& state) {
+  const size_t count = state.wifi_scan.count;
+  char ssid[64] = {};
+  char buffer[16] = {};
+  for (size_t i = 0; i < kMaxWifiScan; ++i) {
+    WifiNetworkRow& item = wifi.rows[i];
+    if (item.row == nullptr) continue;
+    if (i >= count) {
+      lv_obj_add_flag(item.row, LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    lv_obj_remove_flag(item.row, LV_OBJ_FLAG_HIDDEN);
+    sanitize_text(state.wifi_scan.entries[i].ssid, ssid, sizeof(ssid));
+    if (ssid[0] == '\0') {
+      std::snprintf(ssid, sizeof(ssid), "Без имени");
+    }
+    set_label_text(item.ssid, ssid);
+    std::snprintf(buffer, sizeof(buffer), "%d",
+                  static_cast<int>(state.wifi_scan.entries[i].rssi));
+    set_label_text(item.rssi, buffer);
+    if (state.wifi_scan.entries[i].secure) {
+      lv_obj_remove_flag(item.lock, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(item.lock, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+
+  if (static_cast<size_t>(wifi.selected_index) >= count) {
+    wifi.selected_index = 0;
+  }
+  apply_row_selection(wifi);
+  update_connection_dots(wifi, state);
+
+  if (count == 0) {
+    lv_obj_add_state(wifi.connect_button, LV_STATE_DISABLED);
+  } else {
+    lv_obj_remove_state(wifi.connect_button, LV_STATE_DISABLED);
+  }
+
+  wifi.last_generation = state.wifi_scan.generation;
+  wifi.last_count = static_cast<uint8_t>(count);
+  const char* connected = state.wifi_connected ? state.wifi_ssid : "";
+  std::snprintf(wifi.last_connected_ssid, sizeof(wifi.last_connected_ssid),
+                "%s", connected);
+}
+
+/* ---------------------------------------------------------------- callbacks */
 
 void connect_cb(lv_event_t* event) {
   auto* screen = static_cast<WifiScreen*>(lv_event_get_user_data(event));
-  if (screen == nullptr || screen->network_roller == nullptr) return;
+  if (screen == nullptr) return;
   const AppState state = g_state.snapshot();
-  const uint16_t index = lv_roller_get_selected(screen->network_roller);
+  const uint16_t index = screen->selected_index;
   if (index >= state.wifi_scan.count) return;
   const WifiScanEntry& entry = state.wifi_scan.entries[index];
   if (entry.secure) {
@@ -161,116 +242,86 @@ void refresh_cb(lv_event_t* event) {
   if (screen != nullptr) wifi_refresh(*screen);
 }
 
-void rebuild_networks(WifiScreen& wifi, const AppState& state) {
-  char options[1200] = {};
-  size_t used = 0;
-  const uint8_t count = state.wifi_scan.count;
-  if (count == 0) {
-    std::snprintf(options, sizeof(options), "Сети не найдены");
-  } else {
-    for (uint8_t i = 0; i < count && i < kMaxWifiScan; ++i) {
-      char ssid[64] = {};
-      sanitize_text(state.wifi_scan.entries[i].ssid, ssid, sizeof(ssid));
-      if (ssid[0] == '\0') {
-        std::snprintf(ssid, sizeof(ssid), "Без имени");
-      }
-      const int written = std::snprintf(
-          options + used, sizeof(options) - used, i == 0 ? "%s  %d dBm%s" : "\n%s  %d dBm%s",
-          ssid, static_cast<int>(state.wifi_scan.entries[i].rssi),
-          state.wifi_scan.entries[i].secure ? "  *" : "");
-      if (written < 0 || static_cast<size_t>(written) >= sizeof(options) - used) {
-        options[used] = '\0';
-        break;
-      }
-      used += static_cast<size_t>(written);
-    }
-  }
-  const uint16_t selected = lv_roller_get_selected(wifi.network_roller);
-  lv_roller_set_options(wifi.network_roller, options, LV_ROLLER_MODE_NORMAL);
-  lv_roller_set_visible_row_count(wifi.network_roller, 3);
-  if (count > 0) {
-    lv_roller_set_selected(wifi.network_roller,
-                           selected < count ? selected : 0, LV_ANIM_OFF);
-  }
-  if (count == 0) {
-    lv_obj_add_state(wifi.connect_button, LV_STATE_DISABLED);
-  } else {
-    lv_obj_remove_state(wifi.connect_button, LV_STATE_DISABLED);
-  }
-  wifi.last_generation = state.wifi_scan.generation;
-  wifi.last_count = count;
-}
-
 }  // namespace
 
 void wifi_refresh(WifiScreen& wifi) {
   set_label_text(wifi.status_label, "Сканирование...");
-  set_label_text(wifi.footer, "Поиск сетей Wi-Fi");
   lv_obj_add_state(wifi.connect_button, LV_STATE_DISABLED);
   platform().requestWifiScan();
 }
 
 void wifi_create(WifiScreen& wifi, lv_event_cb_t version_cb,
                  lv_event_cb_t menu_cb) {
-  lv_obj_t* scr = lv_obj_create(nullptr);
-  lv_obj_remove_style_all(scr);
-  lv_obj_add_style(scr, &theme().screen, 0);
-  remove_flags(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
+  (void)version_cb;
+  lv_obj_t* scr = ui_screen();
   wifi.screen = scr;
 
-  status_bar_create(wifi.status, scr, "←", menu_cb, version_cb);
+  ui_header_sub(scr, "Wi-Fi", menu_cb);
 
-  lv_obj_t* title = make_label(scr, "Wi-Fi", &theme().text28);
-  lv_obj_set_pos(title, 14, 48);
-  lv_obj_set_size(title, 452, 38);
+  lv_obj_t* content = make_flex_column(scr, UI_GAP);
+  lv_obj_set_width(content, LV_PCT(100));
+  lv_obj_set_flex_grow(content, 1);
 
-  wifi.current_label = make_label(scr, "Сейчас: не задана", &theme().muted14);
-  lv_obj_set_pos(wifi.current_label, 14, 86);
-  lv_obj_set_size(wifi.current_label, 452, 18);
+  /* Current network. */
+  lv_obj_t* current_card = ui_card(content);
+  lv_obj_set_width(current_card, LV_PCT(100));
+  lv_obj_set_height(current_card, LV_SIZE_CONTENT);
+
+  ui_card_header(current_card, "ТЕКУЩАЯ СЕТЬ", "ОФЛАЙН", &wifi.current_dot,
+                 &wifi.current_state);
+  set_text_role(wifi.current_state, UiColorRole::Red);
+
+  wifi.current_label = make_label(current_card, "Сейчас: не задана", nullptr);
+  lv_obj_set_style_text_font(wifi.current_label, UI_FONT_BODY, 0);
+  set_text_role(wifi.current_label, UiColorRole::Text);
+  lv_obj_set_width(wifi.current_label, LV_PCT(100));
   lv_label_set_long_mode(wifi.current_label, LV_LABEL_LONG_MODE_DOTS);
 
-  lv_obj_t* panel = make_card(scr, 12, 108, 456, 286);
-  lv_obj_t* caption = make_label(panel, "ДОСТУПНЫЕ СЕТИ", &theme().muted14);
-  lv_obj_set_pos(caption, 16, 10);
-  lv_obj_set_style_text_letter_space(caption, 2, 0);
+  /* Available networks. */
+  lv_obj_t* card = ui_card(content);
+  lv_obj_set_width(card, LV_PCT(100));
+  lv_obj_set_flex_grow(card, 1);
+  lv_obj_set_style_pad_row(card, UI_INNER_PAD, 0);
 
-  wifi.network_roller = lv_roller_create(panel);
-  lv_obj_set_pos(wifi.network_roller, 16, 36);
-  lv_obj_set_size(wifi.network_roller, 424, 140);
-  lv_roller_set_options(wifi.network_roller, "Сканирование...",
-                        LV_ROLLER_MODE_NORMAL);
-  style_roller(wifi.network_roller);
-  lv_roller_set_visible_row_count(wifi.network_roller, 3);
-
-  wifi.status_label = make_label(panel, "", &theme().muted14);
-  lv_obj_set_pos(wifi.status_label, 16, 184);
-  lv_obj_set_size(wifi.status_label, 424, 22);
+  lv_obj_t* header = ui_card_header_row(card);
+  make_caption(header, "ДОСТУПНЫЕ СЕТИ");
+  wifi.status_label = make_label(header, "", nullptr);
+  lv_obj_set_style_text_font(wifi.status_label, UI_FONT_CAPTION, 0);
+  set_text_role(wifi.status_label, UiColorRole::Muted);
+  lv_obj_set_style_text_align(wifi.status_label, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_width(wifi.status_label, 0);
+  lv_obj_set_flex_grow(wifi.status_label, 1);
   lv_label_set_long_mode(wifi.status_label, LV_LABEL_LONG_MODE_DOTS);
 
-  lv_obj_t* refresh = lv_button_create(panel);
-  lv_obj_set_pos(refresh, 16, 218);
-  lv_obj_set_size(refresh, 200, 44);
-  make_ghost_button(refresh);
-  lv_obj_add_event_cb(refresh, refresh_cb, LV_EVENT_CLICKED, &wifi);
-  lv_obj_t* refresh_label = make_label(refresh, "Обновить", &theme().text18);
-  lv_obj_set_size(refresh_label, 190, 24);
-  lv_obj_set_style_text_align(refresh_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(refresh_label);
+  wifi.list = lv_obj_create(card);
+  lv_obj_remove_style_all(wifi.list);
+  lv_obj_add_flag(wifi.list, LV_OBJ_FLAG_EVENT_BUBBLE);
+  lv_obj_set_layout(wifi.list, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(wifi.list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(wifi.list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                        LV_FLEX_ALIGN_START);
+  lv_obj_set_style_pad_all(wifi.list, 0, 0);
+  lv_obj_set_style_pad_row(wifi.list, UI_GAP_INLINE, 0);
+  lv_obj_set_style_pad_right(wifi.list, UI_GAP_INLINE, 0);
+  lv_obj_set_width(wifi.list, LV_PCT(100));
+  lv_obj_set_height(wifi.list, 0);
+  lv_obj_set_flex_grow(wifi.list, 1);
+  lv_obj_set_scroll_dir(wifi.list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(wifi.list, LV_SCROLLBAR_MODE_AUTO);
+  lv_obj_set_style_width(wifi.list, UI_GAP_INLINE, LV_PART_SCROLLBAR);
+  lv_obj_set_style_radius(wifi.list, UI_RADIUS_FULL, LV_PART_SCROLLBAR);
+  set_bg_role(wifi.list, UiColorRole::MutedDim, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(wifi.list, LV_OPA_COVER, LV_PART_SCROLLBAR);
 
-  wifi.connect_button = lv_button_create(panel);
-  lv_obj_set_pos(wifi.connect_button, 240, 218);
-  lv_obj_set_size(wifi.connect_button, 200, 44);
-  make_primary_button(wifi.connect_button);
-  lv_obj_add_event_cb(wifi.connect_button, connect_cb, LV_EVENT_CLICKED, &wifi);
-  make_primary_label(wifi.connect_button, "Подключиться");
+  for (size_t i = 0; i < kMaxWifiScan; ++i) {
+    create_network_row(wifi, wifi.list, static_cast<uint16_t>(i));
+  }
 
-  wifi.footer = make_label(scr, "Сети с * требуют пароль", &theme().muted14);
-  lv_obj_set_pos(wifi.footer, 12, 406);
-  lv_obj_set_size(wifi.footer, 456, 20);
-  lv_obj_set_style_text_align(wifi.footer, LV_TEXT_ALIGN_CENTER, 0);
-  lv_label_set_long_mode(wifi.footer, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_t* actions = ui_btn_row(card);
+  ui_button(actions, "Обновить", false, refresh_cb, &wifi);
+  wifi.connect_button =
+      ui_button(actions, "Подключиться", true, connect_cb, &wifi);
+
 }
 
 void wifi_hide_password(WifiScreen& wifi) {
@@ -278,7 +329,11 @@ void wifi_hide_password(WifiScreen& wifi) {
 }
 
 void wifi_update(WifiScreen& wifi, const AppState& state) {
-  status_bar_update(wifi.status, state);
+  const bool online = state.wifi_connected;
+  set_label_text(wifi.current_state, online ? "ОНЛАЙН" : "ОФЛАЙН");
+  const UiColorRole state_role = online ? UiColorRole::Green : UiColorRole::Red;
+  set_text_role_if_changed(wifi.current_state, state_role);
+  set_bg_role_if_changed(wifi.current_dot, state_role);
 
   char current[64] = {};
   if (state.wifi_ssid[0] != '\0') {
@@ -296,18 +351,26 @@ void wifi_update(WifiScreen& wifi, const AppState& state) {
     lv_obj_add_state(wifi.connect_button, LV_STATE_DISABLED);
     return;
   }
-  if (state.wifi_scan.generation != wifi.last_generation) {
+  if (state.wifi_scan.generation != wifi.last_generation ||
+      state.wifi_scan.count != wifi.last_count) {
     rebuild_networks(wifi, state);
     if (state.wifi_scan.count == 0) {
       set_label_text(wifi.status_label, "Сети не найдены");
-      set_label_text(wifi.footer, "Сети не найдены");
     } else {
       char status[48] = {};
       std::snprintf(status, sizeof(status), "Найдено: %u",
                     static_cast<unsigned>(state.wifi_scan.count));
       set_label_text(wifi.status_label, status);
-      set_label_text(wifi.footer, "Сети с * требуют пароль");
     }
+    return;
+  }
+
+  /* The connected network can change without a new scan. */
+  const char* connected = online ? state.wifi_ssid : "";
+  if (std::strcmp(wifi.last_connected_ssid, connected) != 0) {
+    std::snprintf(wifi.last_connected_ssid, sizeof(wifi.last_connected_ssid),
+                  "%s", connected);
+    update_connection_dots(wifi, state);
   }
 }
 

@@ -13,6 +13,7 @@ namespace {
 
 bool s_attached = false;
 bool s_forced_off = false;
+bool s_flash_hold = false;
 std::mutex s_mutex;
 std::mutex s_apply_mutex;
 
@@ -59,20 +60,36 @@ void backlight_set(uint8_t percent) {
     }
   }
 
+  if (s_flash_hold) {
+    // Another task holds the panel dark for a flash write; do not wake it.
+    return;
+  }
   s_forced_off = false;
   // 0 % is fully off, 100 % is full duty (1023 at 10-bit resolution).
   ledcWrite(board::LCD_BACKLIGHT, percent_to_duty(percent));
 }
 
+void backlight_hold_off() {
+  std::lock_guard<std::mutex> lock(s_mutex);
+  s_flash_hold = true;
+  if (s_attached) ledcWrite(board::LCD_BACKLIGHT, 0);
+}
+
+void backlight_release_hold() {
+  std::lock_guard<std::mutex> lock(s_mutex);
+  s_flash_hold = false;
+}
+
 bool backlight_is_off() {
   std::lock_guard<std::mutex> lock(s_mutex);
-  if (s_forced_off) return true;
+  if (s_forced_off || s_flash_hold) return true;
   if (!s_attached) return false;
   return ledcRead(board::LCD_BACKLIGHT) == 0;
 }
 
 bool backlight_force_off() {
   std::lock_guard<std::mutex> lock(s_mutex);
+  s_flash_hold = true;
   if (s_attached) {
     ledcWrite(board::LCD_BACKLIGHT, 0);
     for (int i = 0; i < 5; ++i) {

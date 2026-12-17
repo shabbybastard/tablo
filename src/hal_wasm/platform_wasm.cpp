@@ -101,6 +101,12 @@ class WasmPlatform final : public tablo::IPlatform {
     tablo::g_state.set(state);
   }
 
+  void setNoteEnabled(bool enabled) override {
+    tablo::mock_provider().setNoteEnabled(enabled);
+    tablo::AppState state = tablo::g_state.snapshot();
+    tablo::g_state.set(state);
+  }
+
   void setDockerConfig(bool enabled, const char* url, const char* token,
                        uint16_t interval_s) override {
     tablo::mock_provider().setDockerConfig(enabled, url, token, interval_s);

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/app_state.h"
 #include "core/json.h"
 #include "core/miio.h"
 #include "core/settings_validate.h"
@@ -35,6 +36,7 @@ constexpr const char kExampleJson[] = R"json({
   "purifier_interval_s": 300,
   "rotation_enabled": true,
   "rotation_interval_s": 30,
+  "note_enabled": true,
   "docker_enabled": false,
   "docker_url": "",
   "docker_token": "",
@@ -166,14 +168,14 @@ void format_docker_selection(const Settings& settings, char* out, size_t cap) {
   if (out == nullptr || cap == 0) return;
   out[0] = '\0';
   size_t used = 0;
-  const uint8_t count = settings.docker_selected_count < 5
+  const uint8_t count = settings.docker_selected_count < kMaxDockerSelected
                             ? settings.docker_selected_count
-                            : 5;
+                            : static_cast<uint8_t>(kMaxDockerSelected);
   for (uint8_t i = 0; i < count; ++i) {
-    if (settings.docker_selected[i][0] == '\0') continue;
+    const char* name = docker_selected_at(settings, i);
+    if (name[0] == '\0') continue;
     const int written = std::snprintf(
-        out + used, cap - used, used == 0 ? "%s" : ", %s",
-        settings.docker_selected[i]);
+        out + used, cap - used, used == 0 ? "%s" : ", %s", name);
     if (written < 0 || static_cast<size_t>(written) >= cap - used) {
       out[cap - 1] = '\0';
       return;
@@ -185,8 +187,9 @@ void format_docker_selection(const Settings& settings, char* out, size_t cap) {
 bool parse_docker_selection(const char* text, Settings& settings, char* error,
                             size_t error_cap) {
   settings.docker_selected_count = 0;
-  for (size_t i = 0; i < 5; ++i) {
-    settings.docker_selected[i][0] = '\0';
+  for (size_t i = 0; i < kMaxDockerSelected; ++i) {
+    char* slot = docker_selected_at(settings, i);
+    if (slot != nullptr) slot[0] = '\0';
   }
   if (text == nullptr) return true;
 
@@ -207,19 +210,28 @@ bool parse_docker_selection(const char* text, Settings& settings, char* error,
     }
     bool duplicate = false;
     for (uint8_t i = 0; i < settings.docker_selected_count; ++i) {
-      if (std::strlen(settings.docker_selected[i]) == length &&
-          std::memcmp(settings.docker_selected[i], start, length) == 0) {
+      const char* existing = docker_selected_at(settings, i);
+      if (std::strlen(existing) == length &&
+          std::memcmp(existing, start, length) == 0) {
         duplicate = true;
         break;
       }
     }
     if (duplicate) continue;
-    if (settings.docker_selected_count >= 5) {
-      set_field_error(error, error_cap, "docker_selected",
-                      "можно выбрать не более 5 контейнеров");
+    if (settings.docker_selected_count >= kMaxDockerSelected) {
+      char message[96];
+      std::snprintf(message, sizeof(message),
+                    "можно выбрать не более %u контейнеров",
+                    static_cast<unsigned>(kMaxDockerSelected));
+      set_field_error(error, error_cap, "docker_selected", message);
       return false;
     }
-    char* dst = settings.docker_selected[settings.docker_selected_count++];
+    char* dst = docker_selected_at(settings, settings.docker_selected_count++);
+    if (dst == nullptr) {
+      set_field_error(error, error_cap, "docker_selected",
+                      "слишком много контейнеров");
+      return false;
+    }
     std::memcpy(dst, start, length);
     dst[length] = '\0';
   }
@@ -291,7 +303,7 @@ bool parse_settings_json(const char* json, size_t len, Settings& out, char* erro
     char* dst;
     size_t cap;
   };
-  char docker_selected_text[192] = {};
+  char docker_selected_text[224] = {};
   const StringField fields[] = {
       {"wifi_ssid", settings.wifi_ssid, sizeof(settings.wifi_ssid)},
       {"wifi_password", settings.wifi_password, sizeof(settings.wifi_password)},
@@ -420,6 +432,10 @@ bool parse_settings_json(const char* json, size_t len, Settings& out, char* erro
       return false;
     }
     settings.date_format = static_cast<DateFormat>(number);
+  }
+  if (!read_bool_field(doc, "note_enabled", settings.note_enabled, error,
+                       error_cap)) {
+    return false;
   }
   if (!read_bool_field(doc, "night_schedule_enabled", settings.schedule.enabled,
                        error, error_cap)) {

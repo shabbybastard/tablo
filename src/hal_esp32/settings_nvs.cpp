@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstring>
 
+#include "flash_guard.h"
 #include "log_ring.h"
 
+#include "core/app_state.h"
 #include "core/settings_validate.h"
 
 namespace tablo {
@@ -15,7 +17,7 @@ namespace {
 constexpr const char* kNamespace = "tablo";
 constexpr const char* kBlobKey = "settings";
 constexpr uint32_t kBlobMagic = 0x54424C53u;  // "TBLS"
-constexpr uint16_t kBlobVersion = 4;
+constexpr uint16_t kBlobVersion = 5;
 // Layout from the first public release: used only to migrate existing devices.
 constexpr uint16_t kSettingsV1Size = 766;
 constexpr size_t kBlobV1Size = 780;
@@ -24,18 +26,36 @@ constexpr size_t kBlobV1Size = 780;
 // overlap the first new fields when a v2 blob is read into the new struct.
 constexpr uint16_t kSettingsV2Size = 768;
 constexpr size_t kBlobV2Size = 784;
-// Version 3 appended the purifier fields. Version 4 (not released yet) appends
-// dashboard rotation, external services, the Docker container selection,
-// per-mode backlight levels and the brightness-scale marker.
-// All older prefixes must stay byte-identical.
+// Version 3 appended the purifier fields. Version 4 appended dashboard
+// rotation, external services, the Docker container selection, per-mode
+// backlight levels and the brightness-scale marker.
+// All older prefixes must stay byte-identical. Any future version must append
+// fields only and add explicit sizeof/offsetof asserts for the previous layout
+// before bumping kBlobVersion; changing existing field order/alignment would
+// break reading stored v1-v5 blobs.
 constexpr uint16_t kSettingsV3Size = 818;
 constexpr size_t kBlobV3Size = 832;
+// Version 4 is the 1.1.x settings layout (rotation, external services,
+// Docker selection, per-mode brightness). Version 5 keeps the v4 prefix
+// byte-identical and appends note_enabled plus the sixth Docker selection
+// slot after the v4 fields.
+constexpr uint16_t kSettingsV4Size = 1608;
+constexpr size_t kBlobV4Size = 1624;
+constexpr uint16_t kSettingsV5Size = 1642;
+constexpr size_t kBlobV5Size = 1656;
 static_assert(offsetof(Settings, date_format) == kSettingsV1Size,
               "new Settings fields must be appended after the v1 layout");
 static_assert(offsetof(Settings, purifier_enabled) == kSettingsV2Size,
               "new Settings fields must be appended after the v2 layout");
 static_assert(offsetof(Settings, rotation_enabled) == kSettingsV3Size,
               "new Settings fields must be appended after the v3 layout");
+static_assert(offsetof(Settings, note_enabled) == kSettingsV4Size,
+              "new Settings fields must be appended after the v4 layout");
+static_assert(offsetof(Settings, docker_selected_extra) ==
+                  kSettingsV4Size + 1,
+              "v5 Docker slot must be appended after note_enabled");
+static_assert(sizeof(Settings) == kSettingsV5Size,
+              "v5 Settings layout changed");
 
 struct SettingsBlob {
   uint32_t magic;
@@ -55,6 +75,8 @@ static_assert(offsetof(SettingsBlob, settings) + kSettingsV2Size <= kBlobV2Size 
               "v2 blob layout changed");
 static_assert(offsetof(SettingsBlob, settings) + kSettingsV3Size == kBlobV3Size,
               "v3 blob layout changed");
+static_assert(sizeof(SettingsBlob) == kBlobV5Size,
+              "v5 blob layout changed");
 
 // Earlier v4 build before evening/night brightness was appended. Its
 // Settings size is aligned to sizeof(Settings), so it is one byte larger than
@@ -70,6 +92,63 @@ static_assert(kSettingsV4PreModesSize < sizeof(Settings),
               "pre-modes v4 must be smaller than the current Settings");
 static_assert(kBlobV4PreModesSize < sizeof(SettingsBlob),
               "pre-modes v4 blob must be smaller than the current one");
+
+// Exact binary layouts of historical NVS blobs. The legacy prefix is copied as
+// raw bytes into a default-initialized current Settings, then the version
+// fixups below reset/translate fields added in later versions.
+template <size_t LegacySettingsBytes>
+struct LegacySettingsBlob {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t size;
+  uint32_t sd_hash;
+  bool sd_hash_valid;
+  uint8_t padding;
+  uint8_t settings[LegacySettingsBytes];
+};
+
+struct SettingsBlobHeader {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t size;
+  uint32_t sd_hash;
+  bool sd_hash_valid;
+  uint8_t padding;
+};
+static_assert(offsetof(SettingsBlobHeader, magic) ==
+                      offsetof(SettingsBlob, magic) &&
+                  offsetof(SettingsBlobHeader, version) ==
+                      offsetof(SettingsBlob, version) &&
+                  offsetof(SettingsBlobHeader, size) ==
+                      offsetof(SettingsBlob, size) &&
+                  offsetof(SettingsBlobHeader, sd_hash) ==
+                      offsetof(SettingsBlob, sd_hash) &&
+                  offsetof(SettingsBlobHeader, sd_hash_valid) ==
+                      offsetof(SettingsBlob, sd_hash_valid),
+              "NVS blob header layout changed");
+
+using SettingsBlobV1 = LegacySettingsBlob<kSettingsV1Size>;
+using SettingsBlobV2 = LegacySettingsBlob<kSettingsV2Size>;
+using SettingsBlobV3 = LegacySettingsBlob<kSettingsV3Size>;
+using SettingsBlobV4 = LegacySettingsBlob<kSettingsV4Size>;
+using SettingsBlobV4PreModes = LegacySettingsBlob<kSettingsV4PreModesSize>;
+static_assert(sizeof(SettingsBlobV1) == kBlobV1Size, "v1 blob size changed");
+static_assert(sizeof(SettingsBlobV2) == kBlobV2Size, "v2 blob size changed");
+static_assert(sizeof(SettingsBlobV3) == kBlobV3Size, "v3 blob size changed");
+static_assert(sizeof(SettingsBlobV4) == kBlobV4Size, "v4 blob size changed");
+static_assert(sizeof(SettingsBlobV4PreModes) == kBlobV4PreModesSize,
+              "pre-modes v4 blob size changed");
+static_assert(offsetof(SettingsBlobV1, settings) ==
+                  offsetof(SettingsBlob, settings) &&
+              offsetof(SettingsBlobV2, settings) ==
+                  offsetof(SettingsBlob, settings) &&
+              offsetof(SettingsBlobV3, settings) ==
+                  offsetof(SettingsBlob, settings) &&
+              offsetof(SettingsBlobV4, settings) ==
+                  offsetof(SettingsBlob, settings) &&
+              offsetof(SettingsBlobV4PreModes, settings) ==
+                  offsetof(SettingsBlob, settings),
+              "legacy blob settings offsets changed");
 
 void reset_post_v3_fields(Settings& settings) {
   const Settings defaults{};
@@ -90,8 +169,9 @@ void reset_post_v3_fields(Settings& settings) {
   settings.opencode_token[0] = '\0';
   settings.opencode_interval_s = defaults.opencode_interval_s;
   settings.docker_selected_count = 0;
-  for (size_t i = 0; i < 5; ++i) {
-    settings.docker_selected[i][0] = '\0';
+  for (size_t i = 0; i < kMaxDockerSelected; ++i) {
+    char* slot = docker_selected_at(settings, i);
+    if (slot != nullptr) slot[0] = '\0';
   }
   settings.evening_brightness = defaults.evening_brightness;
   settings.night_brightness = defaults.night_brightness;
@@ -100,6 +180,7 @@ void reset_post_v3_fields(Settings& settings) {
   // defaults directly.
   settings.brightness = duty_to_brightness_percent(settings.brightness);
   settings.brightness_scale = 2;
+  settings.note_enabled = defaults.note_enabled;
 }
 
 /** Translate old raw-duty brightness and clamp the calibrated 0..100 scale. */
@@ -153,6 +234,35 @@ bool raw_bool_valid(const bool& value) {
   return raw <= 1;
 }
 
+template <size_t LegacySettingsBytes, size_t ExpectedBlobSize>
+bool read_blob_variant(Preferences& prefs, uint16_t expected_version,
+                       uint16_t expected_settings_size, Settings& out_settings,
+                       uint32_t& sd_hash, bool& sd_hash_valid,
+                       bool& migrated) {
+  using Blob = LegacySettingsBlob<LegacySettingsBytes>;
+  static_assert(sizeof(Blob) == ExpectedBlobSize,
+                "legacy blob template size mismatch");
+  Blob blob{};
+  if (prefs.getBytes(kBlobKey, &blob, sizeof(blob)) != sizeof(blob) ||
+      blob.magic != kBlobMagic || blob.version != expected_version ||
+      blob.size != expected_settings_size) {
+    return false;
+  }
+  Settings restored{};
+  std::memcpy(&restored, blob.settings, LegacySettingsBytes);
+  out_settings = restored;
+  if (raw_bool_valid(blob.sd_hash_valid)) {
+    sd_hash = blob.sd_hash;
+    sd_hash_valid = blob.sd_hash_valid;
+  } else {
+    LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
+    sd_hash = 0;
+    sd_hash_valid = false;
+    migrated = true;
+  }
+  return true;
+}
+
 bool text_present(const char* text, size_t cap) {
   for (size_t i = 0; i < cap; ++i) {
     if (text[i] != '\0') return true;
@@ -172,7 +282,7 @@ void remove_legacy_keys(Preferences& prefs) {
 }
 }  // namespace
 
-bool NvsSettings::begin() {
+bool NvsSettings::begin(bool defer_migration_write) {
   std::lock_guard<std::mutex> lock(mutex_);
   settings_ = default_settings();
   if (!prefs_.begin(kNamespace, false)) {
@@ -181,7 +291,13 @@ bool NvsSettings::begin() {
   load_locked();
   ready_ = true;
   if (migrated_) {
-    if (write_blob_locked()) {
+    if (defer_migration_write) {
+      migration_deferred_ = true;
+      dirty_ = true;
+      dirty_since_ = millis();
+      LOGI("nvs: settings migration to v%u deferred until OTA image confirmation",
+           kBlobVersion);
+    } else if (write_blob_locked() == SaveStatus::Ok) {
       migrated_ = false;
       remove_legacy_keys(prefs_);
       LOGI("nvs: settings blob migrated to v%u", kBlobVersion);
@@ -195,125 +311,116 @@ bool NvsSettings::begin() {
   return true;
 }
 
+bool NvsSettings::confirm_migration() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!migration_deferred_) return true;
+  migration_deferred_ = false;
+  const SaveStatus write = write_blob_locked();
+  if (write != SaveStatus::Ok) {
+    migration_deferred_ = true;
+    dirty_ = true;
+    dirty_since_ = millis();
+    if (write != SaveStatus::FlashBusy) {
+      LOGE("nvs: deferred migration write failed; will retry");
+    }
+    return false;
+  }
+  migrated_ = false;
+  dirty_ = false;
+  remove_legacy_keys(prefs_);
+  LOGI("nvs: settings blob migrated to v%u", kBlobVersion);
+  return true;
+}
+
 void NvsSettings::load_locked() {
   const bool blob_present = prefs_.isKey(kBlobKey);
   bool blob_loaded = false;
 
   if (blob_present) {
     const size_t blob_length = prefs_.getBytesLength(kBlobKey);
-    if (blob_length == sizeof(SettingsBlob)) {
-      SettingsBlob blob{};
-      if (prefs_.getBytes(kBlobKey, &blob, sizeof(blob)) == sizeof(blob) &&
-          blob.magic == kBlobMagic && blob.version == kBlobVersion &&
-          blob.size == sizeof(Settings)) {
-        settings_ = blob.settings;
-        // V4 written before the scale marker used tail padding for this byte.
-        // Any value other than 2 means the raw duty scale must be converted.
-        if (settings_.brightness_scale != 2) {
-          settings_.brightness_scale = 1;
+    SettingsBlobHeader header{};
+    if (blob_length >= sizeof(header) &&
+        prefs_.getBytes(kBlobKey, &header, sizeof(header)) == sizeof(header) &&
+        header.magic == kBlobMagic) {
+      if (header.version == kBlobVersion &&
+          blob_length == sizeof(SettingsBlob) &&
+          header.size == sizeof(Settings)) {
+        blob_loaded = read_blob_variant<sizeof(Settings), sizeof(SettingsBlob)>(
+            prefs_, kBlobVersion, sizeof(Settings), settings_, sd_hash_,
+            sd_hash_valid_, migrated_);
+        if (blob_loaded) {
+          // V4 written before the scale marker used tail padding for this
+          // byte. Any value other than 2 means raw duty must be converted.
+          if (settings_.brightness_scale != 2) {
+            settings_.brightness_scale = 1;
+          }
         }
-        if (raw_bool_valid(blob.sd_hash_valid)) {
-          sd_hash_ = blob.sd_hash;
-          sd_hash_valid_ = blob.sd_hash_valid;
-        } else {
-          LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
-          sd_hash_ = 0;
-          sd_hash_valid_ = false;
+      } else if (header.version == 4 && blob_length == kBlobV4Size &&
+                 header.size == kSettingsV4Size) {
+        blob_loaded = read_blob_variant<kSettingsV4Size, kBlobV4Size>(
+            prefs_, 4, kSettingsV4Size, settings_, sd_hash_, sd_hash_valid_,
+            migrated_);
+        if (blob_loaded) {
+          // The v4 blob has no layout byte; its tail padding is not data.
+          settings_.note_enabled = Settings{}.note_enabled;
+          if (settings_.brightness_scale != 2) {
+            settings_.brightness_scale = 1;
+          }
           migrated_ = true;
         }
-        blob_loaded = true;
-      }
-    } else if (blob_length == kBlobV4PreModesSize) {
-      SettingsBlob blob{};
-      if (prefs_.getBytes(kBlobKey, &blob, kBlobV4PreModesSize) ==
-              kBlobV4PreModesSize &&
-          blob.magic == kBlobMagic && blob.version == kBlobVersion &&
-          blob.size == kSettingsV4PreModesSize) {
-        settings_ = blob.settings;
-        const Settings defaults{};
-        settings_.evening_brightness = defaults.evening_brightness;
-        settings_.night_brightness = defaults.night_brightness;
-        settings_.brightness =
-            duty_to_brightness_percent(settings_.brightness);
-        settings_.brightness_scale = 2;
-        if (raw_bool_valid(blob.sd_hash_valid)) {
-          sd_hash_ = blob.sd_hash;
-          sd_hash_valid_ = blob.sd_hash_valid;
-        } else {
-          LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
-          sd_hash_ = 0;
-          sd_hash_valid_ = false;
+      } else if (header.version == 4 && blob_length == kBlobV4PreModesSize &&
+                 header.size == kSettingsV4PreModesSize) {
+        blob_loaded =
+            read_blob_variant<kSettingsV4PreModesSize, kBlobV4PreModesSize>(
+                prefs_, 4, kSettingsV4PreModesSize, settings_, sd_hash_,
+                sd_hash_valid_, migrated_);
+        if (blob_loaded) {
+          const Settings defaults{};
+          settings_.evening_brightness = defaults.evening_brightness;
+          settings_.night_brightness = defaults.night_brightness;
+          settings_.brightness =
+              duty_to_brightness_percent(settings_.brightness);
+          settings_.brightness_scale = 2;
+          settings_.note_enabled = defaults.note_enabled;
           migrated_ = true;
         }
-        migrated_ = true;
-        blob_loaded = true;
-      }
-    } else if (blob_length == kBlobV3Size) {
-      SettingsBlob blob{};
-      if (prefs_.getBytes(kBlobKey, &blob, kBlobV3Size) == kBlobV3Size &&
-          blob.magic == kBlobMagic && blob.version == 3 &&
-          blob.size == kSettingsV3Size) {
-        settings_ = blob.settings;
-        reset_post_v3_fields(settings_);
-        if (raw_bool_valid(blob.sd_hash_valid)) {
-          sd_hash_ = blob.sd_hash;
-          sd_hash_valid_ = blob.sd_hash_valid;
-        } else {
-          LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
-          sd_hash_ = 0;
-          sd_hash_valid_ = false;
+      } else if (header.version == 3 && blob_length == kBlobV3Size &&
+                 header.size == kSettingsV3Size) {
+        blob_loaded = read_blob_variant<kSettingsV3Size, kBlobV3Size>(
+            prefs_, 3, kSettingsV3Size, settings_, sd_hash_, sd_hash_valid_,
+            migrated_);
+        if (blob_loaded) {
+          reset_post_v3_fields(settings_);
           migrated_ = true;
         }
-        migrated_ = true;
-        blob_loaded = true;
-      }
-    } else if (blob_length == kBlobV2Size) {
-      SettingsBlob blob{};
-      if (prefs_.getBytes(kBlobKey, &blob, kBlobV2Size) == kBlobV2Size &&
-          blob.magic == kBlobMagic && blob.version == 2 &&
-          blob.size == kSettingsV2Size) {
-        settings_ = blob.settings;
-        // The two tail-padding bytes of the old blob landed in the first new
-        // fields; make sure they are not interpreted as configuration.
-        settings_.purifier_enabled = false;
-        settings_.purifier_ip[0] = '\0';
-        settings_.purifier_token[0] = '\0';
-        reset_post_v3_fields(settings_);
-        if (raw_bool_valid(blob.sd_hash_valid)) {
-          sd_hash_ = blob.sd_hash;
-          sd_hash_valid_ = blob.sd_hash_valid;
-        } else {
-          LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
-          sd_hash_ = 0;
-          sd_hash_valid_ = false;
+      } else if (header.version == 2 && blob_length == kBlobV2Size &&
+                 header.size == kSettingsV2Size) {
+        blob_loaded = read_blob_variant<kSettingsV2Size, kBlobV2Size>(
+            prefs_, 2, kSettingsV2Size, settings_, sd_hash_, sd_hash_valid_,
+            migrated_);
+        if (blob_loaded) {
+          // The two tail-padding bytes of the old blob landed in the first
+          // new fields; make sure they are not interpreted as configuration.
+          settings_.purifier_enabled = false;
+          settings_.purifier_ip[0] = '\0';
+          settings_.purifier_token[0] = '\0';
+          reset_post_v3_fields(settings_);
           migrated_ = true;
         }
-        migrated_ = true;
-        blob_loaded = true;
-      }
-    } else if (blob_length == kBlobV1Size) {
-      SettingsBlob blob{};
-      if (prefs_.getBytes(kBlobKey, &blob, kBlobV1Size) == kBlobV1Size &&
-          blob.magic == kBlobMagic && blob.version == 1 &&
-          blob.size == kSettingsV1Size) {
-        settings_ = blob.settings;
-        settings_.date_format = DateFormat::DayMonthWeekday;
-        settings_.weather_enabled = true;
-        settings_.purifier_enabled = false;
-        settings_.purifier_ip[0] = '\0';
-        settings_.purifier_token[0] = '\0';
-        reset_post_v3_fields(settings_);
-        if (raw_bool_valid(blob.sd_hash_valid)) {
-          sd_hash_ = blob.sd_hash;
-          sd_hash_valid_ = blob.sd_hash_valid;
-        } else {
-          LOGW("nvs: invalid sd_hash_valid flag, clearing SD state");
-          sd_hash_ = 0;
-          sd_hash_valid_ = false;
+      } else if (header.version == 1 && blob_length == kBlobV1Size &&
+                 header.size == kSettingsV1Size) {
+        blob_loaded = read_blob_variant<kSettingsV1Size, kBlobV1Size>(
+            prefs_, 1, kSettingsV1Size, settings_, sd_hash_, sd_hash_valid_,
+            migrated_);
+        if (blob_loaded) {
+          settings_.date_format = DateFormat::DayMonthWeekday;
+          settings_.weather_enabled = true;
+          settings_.purifier_enabled = false;
+          settings_.purifier_ip[0] = '\0';
+          settings_.purifier_token[0] = '\0';
+          reset_post_v3_fields(settings_);
           migrated_ = true;
         }
-        migrated_ = true;
-        blob_loaded = true;
       }
     }
   }
@@ -377,9 +484,18 @@ Settings NvsSettings::get() const {
 
 void NvsSettings::save(const Settings& settings) { (void)save_checked(settings); }
 
-bool NvsSettings::write_blob_locked() {
+NvsSettings::SaveStatus NvsSettings::write_blob_locked() {
   if (!ready_) {
-    return false;
+    return SaveStatus::WriteFailed;
+  }
+  if (migration_deferred_) {
+    return SaveStatus::Deferred;
+  }
+  FlashGuard flash;
+  if (!flash.locked()) {
+    // An OTA/web flash write owns the flash; keep dirty_ set so tick() can
+    // retry after the operation finishes.
+    return SaveStatus::FlashBusy;
   }
   // One NVS blob keeps the update transactional: a failed commit leaves the
   // previous blob untouched instead of persisting a mix of old/new keys.
@@ -390,38 +506,86 @@ bool NvsSettings::write_blob_locked() {
   blob.sd_hash = sd_hash_;
   blob.sd_hash_valid = sd_hash_valid_;
   blob.settings = settings_;
-  return prefs_.putBytes(kBlobKey, &blob, sizeof(blob)) == sizeof(blob);
+  if (prefs_.putBytes(kBlobKey, &blob, sizeof(blob)) != sizeof(blob)) {
+    return SaveStatus::WriteFailed;
+  }
+  return SaveStatus::Ok;
 }
 
-bool NvsSettings::save_checked_locked(const Settings& settings) {
+NvsSettings::SaveStatus NvsSettings::save_checked_locked(
+    const Settings& settings) {
   const Settings previous = settings_;
   const bool was_dirty = dirty_;
   Settings normalized = settings;
   normalize_brightness(normalized);
+  settings_sanitize(normalized);
+  if (!settings_bool_fields_valid(normalized)) {
+    LOGE("settings: refusing to persist invalid bool representation");
+    return SaveStatus::Invalid;
+  }
+  if (migration_deferred_) {
+    LOGE("settings: NVS migration deferred until OTA image confirmation");
+    return SaveStatus::Deferred;
+  }
   settings_ = normalized;
-  if (!write_blob_locked()) {
+  const SaveStatus write = write_blob_locked();
+  if (write != SaveStatus::Ok) {
     settings_ = previous;
     dirty_ = was_dirty;
     if (dirty_) {
       dirty_since_ = millis();
     }
     LOGE("settings: NVS blob write failed, keeping previous values");
-    return false;
+    return write;
   }
   dirty_ = false;
+  if (migrated_) {
+    remove_legacy_keys(prefs_);
+    migrated_ = false;
+    LOGI("nvs: settings blob migrated to v%u", kBlobVersion);
+  }
   ++generation_;
   LOGI("settings: saved to NVS");
-  return true;
+  return SaveStatus::Ok;
 }
 
-bool NvsSettings::save_checked(const Settings& settings) {
+NvsSettings::SaveStatus NvsSettings::save_checked_status(
+    const Settings& settings) {
   std::lock_guard<std::mutex> lock(mutex_);
   return save_checked_locked(settings);
 }
 
+bool NvsSettings::save_checked(const Settings& settings) {
+  return save_checked_status(settings) == SaveStatus::Ok;
+}
+
+NvsSettings::SaveStatus NvsSettings::save_wifi_credentials(
+    const char* ssid, const char* password) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Settings next = settings_;
+  const int ssid_len = std::snprintf(
+      next.wifi_ssid, sizeof(next.wifi_ssid), "%s",
+      ssid != nullptr ? ssid : "");
+  const int pass_len = std::snprintf(
+      next.wifi_password, sizeof(next.wifi_password), "%s",
+      password != nullptr ? password : "");
+  if (ssid_len < 0 ||
+      ssid_len >= static_cast<int>(sizeof(next.wifi_ssid)) ||
+      pass_len < 0 ||
+      pass_len >= static_cast<int>(sizeof(next.wifi_password))) {
+    return SaveStatus::Invalid;
+  }
+  return save_checked_locked(next);
+}
+
 bool NvsSettings::save_current() {
   std::lock_guard<std::mutex> lock(mutex_);
-  return save_checked_locked(settings_);
+  return save_checked_locked(settings_) == SaveStatus::Ok;
+}
+
+bool NvsSettings::migration_deferred() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return migration_deferred_;
 }
 
 uint32_t NvsSettings::generation() const {
@@ -517,6 +681,13 @@ void NvsSettings::set_rotation(bool enabled, uint16_t interval_s) {
   mark_dirty_locked();
 }
 
+void NvsSettings::set_note_enabled(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (settings_.note_enabled == enabled) return;
+  settings_.note_enabled = enabled;
+  mark_dirty_locked();
+}
+
 void NvsSettings::set_purifier_interval(uint16_t interval_s) {
   if (interval_s < 60) interval_s = 60;
   if (interval_s > 3600) interval_s = 3600;
@@ -535,12 +706,21 @@ void NvsSettings::set_docker(bool enabled, const char* url, const char* token,
                  settings_.docker_interval_s != interval_s;
   settings_.docker_enabled = enabled;
   settings_.docker_interval_s = interval_s;
-  if (copy_changed(settings_.docker_url, sizeof(settings_.docker_url), url)) {
+  const bool url_changed =
+      copy_changed(settings_.docker_url, sizeof(settings_.docker_url), url);
+  if (url_changed) {
     changed = true;
   }
-  if (token != nullptr && token[0] != '\0' &&
-      copy_changed(settings_.docker_token, sizeof(settings_.docker_token),
-                   token)) {
+  if (token != nullptr && token[0] != '\0') {
+    if (copy_changed(settings_.docker_token, sizeof(settings_.docker_token),
+                     token)) {
+      changed = true;
+    }
+  } else if (url_changed &&
+             text_present(settings_.docker_token,
+                          sizeof(settings_.docker_token))) {
+    // Match the web form: never send the old token to a new endpoint.
+    std::memset(settings_.docker_token, 0, sizeof(settings_.docker_token));
     changed = true;
   }
   if (changed) {
@@ -550,20 +730,21 @@ void NvsSettings::set_docker(bool enabled, const char* url, const char* token,
 
 void NvsSettings::set_docker_selection(const char* const* names,
                                        uint8_t count) {
-  if (count > 5) count = 5;
+  if (count > kMaxDockerSelected) count = kMaxDockerSelected;
   std::lock_guard<std::mutex> lock(mutex_);
-  char next[5][32] = {};
+  char next[kMaxDockerSelected][32] = {};
   for (uint8_t i = 0; i < count; ++i) {
     if (names != nullptr && names[i] != nullptr) {
       copy_changed(next[i], sizeof(next[i]), names[i]);
     }
   }
   bool changed = settings_.docker_selected_count != count;
-  for (size_t i = 0; i < 5; ++i) {
-    if (std::strcmp(settings_.docker_selected[i], next[i]) != 0) {
+  for (size_t i = 0; i < kMaxDockerSelected; ++i) {
+    char* slot = docker_selected_at(settings_, i);
+    if (slot == nullptr) continue;
+    if (std::strcmp(slot, next[i]) != 0) {
       changed = true;
-      std::snprintf(settings_.docker_selected[i],
-                    sizeof(settings_.docker_selected[i]), "%s", next[i]);
+      copy_str(slot, sizeof(settings_.docker_selected[0]), String(next[i]));
     }
   }
   settings_.docker_selected_count = count;
@@ -582,17 +763,24 @@ void NvsSettings::set_transmission(bool enabled, const char* url,
                  settings_.transmission_interval_s != interval_s;
   settings_.transmission_enabled = enabled;
   settings_.transmission_interval_s = interval_s;
-  if (copy_changed(settings_.transmission_url,
-                   sizeof(settings_.transmission_url), url)) {
+  const bool url_changed = copy_changed(
+      settings_.transmission_url, sizeof(settings_.transmission_url), url);
+  const bool user_changed = copy_changed(
+      settings_.transmission_user, sizeof(settings_.transmission_user), user);
+  if (url_changed || user_changed) {
     changed = true;
   }
-  if (copy_changed(settings_.transmission_user,
-                   sizeof(settings_.transmission_user), user)) {
-    changed = true;
-  }
-  if (password != nullptr && password[0] != '\0' &&
-      copy_changed(settings_.transmission_password,
-                   sizeof(settings_.transmission_password), password)) {
+  if (password != nullptr && password[0] != '\0') {
+    if (copy_changed(settings_.transmission_password,
+                     sizeof(settings_.transmission_password), password)) {
+      changed = true;
+    }
+  } else if ((url_changed || user_changed) &&
+             text_present(settings_.transmission_password,
+                          sizeof(settings_.transmission_password))) {
+    // Match the web form: never send the old password to a new endpoint/user.
+    std::memset(settings_.transmission_password, 0,
+                sizeof(settings_.transmission_password));
     changed = true;
   }
   if (changed) {
@@ -609,13 +797,21 @@ void NvsSettings::set_opencode(bool enabled, const char* url,
                  settings_.opencode_interval_s != interval_s;
   settings_.opencode_enabled = enabled;
   settings_.opencode_interval_s = interval_s;
-  if (copy_changed(settings_.opencode_url, sizeof(settings_.opencode_url),
-                   url)) {
+  const bool url_changed =
+      copy_changed(settings_.opencode_url, sizeof(settings_.opencode_url), url);
+  if (url_changed) {
     changed = true;
   }
-  if (token != nullptr && token[0] != '\0' &&
-      copy_changed(settings_.opencode_token,
-                   sizeof(settings_.opencode_token), token)) {
+  if (token != nullptr && token[0] != '\0') {
+    if (copy_changed(settings_.opencode_token,
+                     sizeof(settings_.opencode_token), token)) {
+      changed = true;
+    }
+  } else if (url_changed &&
+             text_present(settings_.opencode_token,
+                          sizeof(settings_.opencode_token))) {
+    // Match the web form: never send the old token to a new endpoint.
+    std::memset(settings_.opencode_token, 0, sizeof(settings_.opencode_token));
     changed = true;
   }
   if (changed) {
@@ -703,7 +899,7 @@ bool NvsSettings::set_sd_config_hash(uint32_t hash) {
   const bool previous_valid = sd_hash_valid_;
   sd_hash_ = hash;
   sd_hash_valid_ = true;
-  if (!write_blob_locked()) {
+  if (write_blob_locked() != SaveStatus::Ok) {
     sd_hash_ = previous_hash;
     sd_hash_valid_ = previous_valid;
     LOGW("settings: failed to persist microSD config hash");
@@ -714,12 +910,17 @@ bool NvsSettings::set_sd_config_hash(uint32_t hash) {
 
 void NvsSettings::tick() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!dirty_ || (millis() - dirty_since_) <= 900) {
+  if (!dirty_ || migration_deferred_ ||
+      (millis() - dirty_since_) <= 900) {
+    return;
+  }
+  if (flash_busy()) {
+    // OTA owns flash; keep the dirty flag/timestamp and save right after it.
     return;
   }
   // Keep the snapshot and the write under one lock so a render-task slider
   // change cannot be overwritten by a stale copy.
-  if (!save_checked_locked(settings_)) {
+  if (save_checked_locked(settings_) != SaveStatus::Ok) {
     LOGW("settings: debounced save failed");
   }
 }

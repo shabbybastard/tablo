@@ -5,7 +5,6 @@
 #include <lvgl.h>
 
 #include "core/app_state.h"
-#include "status_bar.h"
 
 namespace tablo {
 namespace ui {
@@ -18,7 +17,6 @@ enum class ServiceKind : uint8_t {
 
 struct ServiceScreen {
   lv_obj_t* screen = nullptr;
-  StatusBar status;
   ServiceKind kind = ServiceKind::Docker;
 
   lv_obj_t* enable_switch = nullptr;
@@ -63,6 +61,10 @@ void service_containers_cancel(ServiceScreen& screen);
 
 /** Close all edit/interval/container overlays before deleting the screen. */
 void service_close_modals(ServiceScreen& screen);
+
+#ifdef TABLO_UI_TEST
+void service_set_footer_text_for_test(ServiceScreen& screen, const char* text);
+#endif
 
 }  // namespace ui
 }  // namespace tablo

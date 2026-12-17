@@ -33,6 +33,8 @@ struct HttpRequestOptions {
   uint16_t connect_timeout_ms = 6000;
   uint16_t read_timeout_ms = 8000;
   size_t max_body = 16384;
+  /** Follow 3xx redirects; OTA explicitly disables redirects. */
+  bool allow_redirects = true;
 };
 
 /**

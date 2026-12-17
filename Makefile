@@ -24,6 +24,7 @@ serve:
 	$(PY) -m http.server 8088 --bind 127.0.0.1 --directory preview
 
 test:
+	$(MAKE) -C tests/host clean
 	$(MAKE) -C tests/host run
 
 # Headless native LVGL smoke test: dashboard -> settings -> schedule -> setup -> OTA/SD modals.
@@ -40,12 +41,14 @@ test-fw:
 test-ota:
 	scripts/test_ota_rollback.sh
 
-test-all: test test-ui test-fw test-ota
+test-all: check test test-ui test-fw test-ota
 
 check:
 	scripts/check_ui_portability.sh
 	scripts/check_no_secrets.sh
+	scripts/check_web_patch.sh
 
 clean:
 	$(PIO) run -e esp32s3 -t clean
-	rm -rf build/wasm build/ui-test preview/tablo.js preview/tablo.wasm preview/tablo.data
+	$(MAKE) -C tests/host clean
+	rm -rf build preview/tablo.js preview/tablo.wasm preview/tablo.data

@@ -4,6 +4,7 @@
 #include <HTTPClient.h>
 #include <Update.h>
 #include <WiFiClientSecure.h>
+#include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
 
 #include <cstring>
@@ -13,9 +14,11 @@
 #include "core/settings_validate.h"
 #include "core/state_store.h"
 #include "core/version.h"
+#include "flash_guard.h"
 #include "http_client.h"
 #include "log_ring.h"
 #include "render.h"
+#include "settings_nvs.h"
 #include "watchdog.h"
 
 namespace tablo {
@@ -31,18 +34,45 @@ void sha_to_hex(const unsigned char digest[32], char out[65]) {
   out[64] = '\0';
 }
 
+char ascii_lower(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 bool equal_hex(const char* a, const char* b) {
   if (!a || !b || std::strlen(a) != 64 || std::strlen(b) != 64) return false;
+  unsigned char diff = 0;
   for (int i = 0; i < 64; ++i) {
-    char ca = a[i];
-    char cb = b[i];
-    if (ca >= 'A' && ca <= 'F') ca = static_cast<char>(ca - 'A' + 'a');
-    if (cb >= 'A' && cb <= 'F') cb = static_cast<char>(cb - 'A' + 'a');
-    if (ca != cb) return false;
+    diff |= static_cast<unsigned char>(ascii_lower(a[i])) ^
+            static_cast<unsigned char>(ascii_lower(b[i]));
   }
-  return true;
+  return diff == 0;
 }
 }  // namespace
+
+bool ota_confirm_pending(NvsSettings& settings) {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+  const esp_err_t state_err =
+      running != nullptr
+          ? esp_ota_get_state_partition(running, &ota_state)
+          : ESP_FAIL;
+  if (state_err != ESP_OK) {
+    if (settings.migration_deferred()) {
+      LOGE("ota: cannot read image state, NVS migration stays deferred");
+      return false;
+    }
+    return true;
+  }
+  if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+    const esp_err_t result = esp_ota_mark_app_valid_cancel_rollback();
+    if (result != ESP_OK) {
+      LOGE("ota: failed to confirm image (%d)", static_cast<int>(result));
+      return false;
+    }
+    LOGI("ota: image confirmed after self-test");
+  }
+  return settings.confirm_migration();
+}
 
 bool ota_check_manifest(const Settings& settings, ManifestInfo& manifest, OtaInfo& ota) {
   ota.checked = true;
@@ -58,8 +88,11 @@ bool ota_check_manifest(const Settings& settings, ManifestInfo& manifest, OtaInf
     LOGW("ota: manifest URL must be https");
     return false;
   }
+  HttpRequestOptions manifest_options;
+  manifest_options.max_body = 8192;
+  manifest_options.allow_redirects = false;
   HttpResponse response;
-  if (!http_get(settings.ota_manifest_url, 8192, response) ||
+  if (!http_request(settings.ota_manifest_url, manifest_options, response) ||
       response.status != 200) {
     snprintf(ota.status, sizeof(ota.status), "Манифест недоступен (%d)", response.status);
     ota.available = false;
@@ -89,13 +122,28 @@ bool ota_check_manifest(const Settings& settings, ManifestInfo& manifest, OtaInf
   return true;
 }
 
-bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo& ota) {
+bool ota_install(const Settings& settings, const ManifestInfo& manifest,
+                 OtaInfo& ota, bool* flash_busy) {
+  if (flash_busy != nullptr) *flash_busy = false;
   if (!manifest.bin_url[0] || !manifest.sha256[0]) {
     snprintf(ota.status, sizeof(ota.status), "В манифесте нет bin/sha256");
     return false;
   }
   if (!String(manifest.bin_url).startsWith("https://")) {
+    ota.error = true;
     snprintf(ota.status, sizeof(ota.status), "bin_url должен быть https");
+    return false;
+  }
+  ota.error = false;
+  ota.progress = 0;
+
+  // The GitHub OTA and the web /update upload share one Update singleton and
+  // flash bus: refuse a second writer instead of interleaving images.
+  FlashGuard flash;
+  if (!flash.locked()) {
+    if (flash_busy != nullptr) *flash_busy = true;
+    snprintf(ota.status, sizeof(ota.status), "Идёт запись flash");
+    LOGW("ota: flash busy, install deferred");
     return false;
   }
 
@@ -114,12 +162,17 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
     apply_current_backlight();
     return false;
   }
+  auto restore_ui = [&]() {
+    backlight_release_hold();
+    render_resume();
+    apply_current_backlight();
+  };
+
   if (!backlight_force_off()) {
     snprintf(ota.status, sizeof(ota.status), "Подсветка не выключилась");
     ota.downloading = false;
     publish_ota(ota);
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     return false;
   }
 
@@ -129,13 +182,14 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(15000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  // OTA must not follow redirects: a redirect could downgrade https->http or
+  // point the verifier at a different origin than the manifest.
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.setReuse(false);
   http.setUserAgent(String("tablo/") + kFwVersion);
   if (!http.begin(client, manifest.bin_url)) {
     snprintf(ota.status, sizeof(ota.status), "HTTP begin failed");
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     ota.downloading = false;
     return false;
   }
@@ -144,20 +198,27 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
     snprintf(ota.status, sizeof(ota.status), "HTTP %d", status);
     http.end();
     client.stop();
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     ota.downloading = false;
     return false;
   }
 
   const int total = http.getSize();
+  if (manifest.size > 0 && total > 0 &&
+      static_cast<uint32_t>(total) != manifest.size) {
+    snprintf(ota.status, sizeof(ota.status), "Размер не совпадает");
+    http.end();
+    client.stop();
+    restore_ui();
+    ota.downloading = false;
+    return false;
+  }
   if (!Update.begin(total > 0 ? total : UPDATE_SIZE_UNKNOWN)) {
     snprintf(ota.status, sizeof(ota.status), "Нет места в OTA-слоте");
     Update.printError(Serial);
     http.end();
     client.stop();
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     ota.downloading = false;
     return false;
   }
@@ -172,7 +233,7 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
   uint32_t last_data = millis();
   Stream* stream = http.getStreamPtr();
   while (stream && (http.connected() || stream->available())) {
-    watchdog_kick(WatchdogTask::Net);
+    watchdog_kick(WatchdogTask::NetPoll);
     const int n = stream->readBytes(buf, sizeof(buf));
     if (n <= 0) {
       if (!http.connected()) break;
@@ -190,8 +251,14 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
       snprintf(ota.status, sizeof(ota.status), "Ошибка записи flash");
       break;
     }
+    // Hash only bytes that were actually committed to the OTA partition.
     mbedtls_sha256_update(&sha, buf, n);
     written += n;
+    if (total > 0 && written > static_cast<size_t>(total)) {
+      ok = false;
+      snprintf(ota.status, sizeof(ota.status), "Ответ больше OTA-слота");
+      break;
+    }
     if (total > 0) {
       ota.progress = static_cast<int>((written * 100ULL) / static_cast<uint64_t>(total));
       if ((ota.progress % 10) == 0) publish_ota(ota);
@@ -206,25 +273,31 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
   http.end();
   client.stop();
 
+  if (ok && total > 0 && written != static_cast<size_t>(total)) {
+    ok = false;
+    snprintf(ota.status, sizeof(ota.status), "Неполная загрузка");
+  }
+  if (ok && manifest.size > 0 && written != manifest.size) {
+    ok = false;
+    snprintf(ota.status, sizeof(ota.status), "Размер не совпадает");
+  }
   if (!ok || !equal_hex(actual, manifest.sha256)) {
     if (ok) {
       snprintf(ota.status, sizeof(ota.status), "SHA-256 не совпал");
       LOGE("ota: sha mismatch expected=%s actual=%s", manifest.sha256, actual);
     }
     Update.abort();
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     ota.downloading = false;
     ota.progress = 0;
     return false;
   }
 
-  if (!Update.end(true)) {
+  if (Update.hasError() || !Update.end(true)) {
     snprintf(ota.status, sizeof(ota.status), "Update.end failed");
     Update.printError(Serial);
     Update.abort();
-    render_resume();
-    apply_current_backlight();
+    restore_ui();
     ota.downloading = false;
     return false;
   }
@@ -234,6 +307,10 @@ bool ota_install(const Settings& settings, const ManifestInfo& manifest, OtaInfo
   ota.downloading = false;
   ota.progress = 100;
   snprintf(ota.status, sizeof(ota.status), "Установлено");
+  publish_ota(ota);
+  // The image is committed and will boot PENDING_VERIFY. Start the new image
+  // with a fresh boot-guard budget so a valid rescue update can leave rescue;
+  // if the new image crashes repeatedly, the normal 3-failure rule re-enters it.
   boot_guard_clear();
   delay(500);
   ESP.restart();

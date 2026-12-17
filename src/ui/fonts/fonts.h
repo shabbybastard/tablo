@@ -1,62 +1,25 @@
 #pragma once
 
 /*
- * Cyrillic UI fonts for tablo.
+ * UI fonts for tablo.
  *
- * Generated from DejaVu Sans (DejaVuSans.ttf) with lv_font_conv 1.5.3.
- * See README.md in this directory for the exact command and provenance.
+ * Primary typeface: Inter (SIL Open Font License 1.1), with tabular figures
+ * frozen via pyftfeatfreeze -f tnum. See OFL.txt in this directory.
  *
- * ---------------------------------------------------------------------------
- * DejaVu Fonts license notice
- * ---------------------------------------------------------------------------
- * Fonts are (c) Bitstream (see below). DejaVu changes are in public domain.
- * Glyphs imported from Arev fonts are (c) Tavmjong Bah (see below).
+ *   ui_font_12 / ui_font_12_bold  caption 12 px (Medium / SemiBold)
+ *   ui_font_14                   weekday 14 px (Medium)
+ *   ui_font_15 / ui_font_15_bold calendar 15 px (Medium / SemiBold, digits)
+ *   ui_font_16                   body 16 px (Medium)
+ *   ui_font_28_bold              metric 28 px (SemiBold)
+ *   ui_font_48_bold              hero 48 px (Bold, digits/.-: only)
+ *   ui_font_74_bold              clock 74 px (Bold, digits/colon only)
  *
- * Bitstream Vera Fonts Copyright
- * -----------------------------
- * Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
- * Bitstream Vera is a trademark of Bitstream, Inc.
+ * Icon fallback glyphs missing from Inter come from DejaVu Sans
+ * (see DejaVu-LICENSE.txt for the Bitstream Vera licence):
+ *   ui_font_icon_28              gear U+2699
+ *   ui_font_icon_42              weather glyphs U+2600/2601/2602/2614/2744/26A1
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of the fonts accompanying this license ("Fonts") and associated
- * documentation files (the "Font Software"), to reproduce and distribute the
- * Font Software, including without limitation the rights to use, copy, merge,
- * publish, distribute, and/or sell copies of the Font Software, and to permit
- * persons to whom the Font Software is furnished to do so, subject to the
- * following conditions:
- *
- * The above copyright and trademark notices and this permission notice shall
- * be included in all copies of one or more of the Font Software typefaces.
- *
- * The Font Software may be modified, altered, or added to, and in particular
- * the designs of glyphs or characters in the Fonts may be modified and
- * additional glyphs or characters may be added to the Fonts, only if the fonts
- * are renamed to names not containing either the words "Bitstream" or the word
- * "Vera".
- *
- * This License becomes null and void to the extent applicable to Fonts or Font
- * Software that has been modified and is distributed under the "Bitstream
- * Vera" names.
- *
- * The Font Software may be sold as part of a larger software package but no
- * copy of one or more of the Font Software typefaces may be sold by itself.
- *
- * THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
- * OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT,
- * TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL BITSTREAM OR THE GNOME
- * FOUNDATION BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING
- * ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES,
- * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
- * THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE
- * FONT SOFTWARE.
- *
- * Except as contained in this notice, the names of Gnome, the Gnome
- * Foundation, and Bitstream Inc., shall not be used in advertising or
- * otherwise to promote the sale, use or other dealings in this Font Software
- * without prior written authorization from the Gnome Foundation or Bitstream
- * Inc., respectively. For further information, contact: fonts at gnome dot
- * org.
+ * Regenerate with scripts/gen_fonts.sh.
  */
 
 #include <lvgl.h>
@@ -66,13 +29,16 @@ extern "C" {
 #endif
 
 LV_FONT_DECLARE(ui_font_12)
+LV_FONT_DECLARE(ui_font_12_bold)
 LV_FONT_DECLARE(ui_font_14)
-LV_FONT_DECLARE(ui_font_14_bold)
-LV_FONT_DECLARE(ui_font_16_bold)
-LV_FONT_DECLARE(ui_font_18)
-LV_FONT_DECLARE(ui_font_18_bold)
-LV_FONT_DECLARE(ui_font_28)
-LV_FONT_DECLARE(ui_font_100_bold)
+LV_FONT_DECLARE(ui_font_15)
+LV_FONT_DECLARE(ui_font_15_bold)
+LV_FONT_DECLARE(ui_font_16)
+LV_FONT_DECLARE(ui_font_28_bold)
+LV_FONT_DECLARE(ui_font_48_bold)
+LV_FONT_DECLARE(ui_font_74_bold)
+LV_FONT_DECLARE(ui_font_icon_28)
+LV_FONT_DECLARE(ui_font_icon_42)
 
 #ifdef __cplusplus
 }

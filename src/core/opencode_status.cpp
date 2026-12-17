@@ -80,6 +80,8 @@ bool opencode_parse_status(const char* json, size_t len, OpenCodeInfo& out) {
   }
   info.stale = false;
   doc.get_bool("stale", info.stale);
+  info.peak = false;
+  doc.get_bool("peak", info.peak);
 
   read_component(doc, "components.inference", info.components[0],
                  sizeof(info.components[0]));

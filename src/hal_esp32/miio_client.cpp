@@ -276,7 +276,11 @@ bool MiioClient::transact(WiFiUDP& udp, const IPAddress& ip,
   uint8_t expected[16];
   md5_parts(packet_, 16, token, kMiioTokenBytes, packet_ + kHeaderSize,
             payload_len, expected);
-  if (std::memcmp(expected, packet_ + 16, sizeof(expected)) != 0) {
+  unsigned char auth_diff = 0;
+  for (size_t i = 0; i < sizeof(expected); ++i) {
+    auth_diff |= expected[i] ^ packet_[16 + i];
+  }
+  if (auth_diff != 0) {
     set_error(error, error_cap, "Неверный токен");
     return false;
   }

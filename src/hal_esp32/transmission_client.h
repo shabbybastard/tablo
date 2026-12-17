@@ -29,7 +29,7 @@ class TransmissionClient {
 
  private:
   char session_id_[64] = {};
-  char url_[160] = {};
+  char url_[192] = {};
 };
 
 }  // namespace tablo

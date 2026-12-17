@@ -7,7 +7,8 @@ namespace tablo {
 
 void log_init();
 void log_line(const char* level, const char* fmt, ...);
-void log_snapshot(char* out, size_t cap);
+/** Copy one chronological retained log line (0 = oldest) without newline. */
+size_t log_line_copy(size_t index, char* out, size_t cap);
 size_t log_count();
 
 }  // namespace tablo

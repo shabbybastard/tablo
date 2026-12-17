@@ -124,6 +124,7 @@ bool DockerClient::poll(const char* base_url, const char* token,
   double cpu_sum = 0.0;
   uint64_t mem_sum = 0;
   uint8_t stats_ok_count = 0;
+  uint16_t cpu_capacity = system.ncpu;
   if (system_ok) {
     for (uint8_t i = 0; i < running_count; ++i) {
       const DockerContainerSummary& item = list.items[running_ids[i]];
@@ -150,6 +151,7 @@ bool DockerClient::poll(const char* base_url, const char* token,
       ++stats_ok_count;
       const uint16_t cpus =
           stats.online_cpus != 0 ? stats.online_cpus : system.ncpu;
+      if (stats.online_cpus > cpu_capacity) cpu_capacity = stats.online_cpus;
       const uint64_t cpu_delta =
           stats.cpu_total > stats.pre_cpu_total
               ? stats.cpu_total - stats.pre_cpu_total
@@ -169,8 +171,11 @@ bool DockerClient::poll(const char* base_url, const char* token,
 
   if (system_ok && stats_ok_count == running_count) {
     if (cpu_sum < 0.0) cpu_sum = 0.0;
-    if (cpu_sum > 100.0) cpu_sum = 100.0;
-    info.cpu_pct = static_cast<uint8_t>(cpu_sum);
+    const uint16_t cores = cpu_capacity == 0 ? 1 : cpu_capacity;
+    double cpu_limit = 100.0 * static_cast<double>(cores);
+    if (cpu_limit > 65535.0) cpu_limit = 65535.0;
+    if (cpu_sum > cpu_limit) cpu_sum = cpu_limit;
+    info.cpu_pct = static_cast<uint16_t>(cpu_sum);
 
     double ram_pct = 0.0;
     if (system.mem_total > 0) {

@@ -34,11 +34,6 @@ class SdCard {
   void end();
   void poll();
 
-  void set_retry_interval(uint32_t ms) {
-    retry_ms_ = ms;
-    backoff_ms_ = ms;
-  }
-
   State state() const { return state_; }
   bool mounted() const { return state_ == State::Mounted; }
   bool enabled() const { return enabled_; }

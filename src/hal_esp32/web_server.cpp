@@ -15,7 +15,9 @@
 #include "core/settings_json.h"
 #include "core/settings_validate.h"
 #include "core/state_store.h"
+#include "flash_guard.h"
 #include "log_ring.h"
+#include "net_auth.h"
 #include "qemu.h"
 #include "render.h"
 #include "watchdog.h"
@@ -27,6 +29,10 @@ constexpr size_t kMaxUploadBytes = 0x5F0000;
 constexpr size_t kMaxConfigBodyBytes = 16384;
 constexpr uint32_t kUploadTimeoutMs = 120000;
 constexpr size_t kMinUploadBytesPerSecond = 1024;
+constexpr uint8_t kAuthFailureLimit = 5;
+constexpr uint32_t kAuthBlockMs = 30000;
+constexpr uint32_t kAuthFailureWindowMs = 30000;
+constexpr uint16_t kGlobalAuthFailureLimit = 25;
 
 bool has_control_chars(const String& value) {
   for (size_t i = 0; i < value.length(); ++i) {
@@ -53,33 +59,44 @@ bool valid_coordinate(const String& value, double minimum, double maximum) {
          parsed >= minimum && parsed <= maximum;
 }
 
-bool same_origin(const String& origin, const String& host) {
-  String request_host = host;
-  const int port = request_host.lastIndexOf(':');
-  if (port > 0 && request_host.indexOf(':') == port) {
-    request_host = request_host.substring(0, port);
+bool request_host_allowed(const String& request_host) {
+  String allowed[8];
+  size_t count = 0;
+  auto add_ip = [&](const IPAddress& ip) {
+    const String host = net_auth::normalize_host_token(ip.toString());
+    if (host.length() == 0 || host == "0.0.0.0" || host == "::" ||
+        host == "0:0:0:0:0:0:0:0") {
+      return;
+    }
+    allowed[count++] = host;
+  };
+  add_ip(WiFi.localIP());
+  add_ip(WiFi.softAPIP());
+  add_ip(WiFi.globalIPv6());
+  add_ip(WiFi.linkLocalIPv6());
+  add_ip(WiFi.softAPlinkLocalIPv6());
+  allowed[count++] = "tablo.local";
+  for (size_t i = 0; i < count; ++i) {
+    if (request_host.equalsIgnoreCase(allowed[i])) return true;
   }
-  const String device_ip = WiFi.localIP().toString();
-  const String ap_ip = WiFi.softAPIP().toString();
-  const bool host_allowed =
-      (device_ip.length() != 0 && device_ip != "0.0.0.0" &&
-       request_host.equalsIgnoreCase(device_ip)) ||
-      (ap_ip.length() != 0 && ap_ip != "0.0.0.0" &&
-       request_host.equalsIgnoreCase(ap_ip)) ||
-      request_host.equalsIgnoreCase("tablo.local");
-  if (!host_allowed) return false;
+  return false;
+}
+
+bool same_origin(const String& origin, const String& host) {
+  String request_host;
+  if (!net_auth::parse_authority_host(host, request_host)) return false;
+  if (!request_host_allowed(request_host)) return false;
   if (origin.length() == 0) return true;  // non-browser clients use the token
   if (origin == "null") return false;
-  const int scheme = origin.indexOf("://");
-  if (scheme <= 0) return false;
-  String origin_host = origin.substring(scheme + 3);
-  const int slash = origin_host.indexOf('/');
-  if (slash >= 0) origin_host = origin_host.substring(0, slash);
-  const int origin_port = origin_host.lastIndexOf(':');
-  if (origin_port > 0 && origin_host.indexOf(':') == origin_port) {
-    origin_host = origin_host.substring(0, origin_port);
-  }
+  const String origin_host = net_auth::origin_host(origin);
+  if (origin_host.length() == 0) return false;
   return origin_host.equalsIgnoreCase(request_host);
+}
+
+void apply_page_security_headers(WebServer& server) {
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("X-Content-Type-Options", "nosniff");
+  server.sendHeader("X-Frame-Options", "DENY");
 }
 
 String esc(const String& in) {
@@ -109,10 +126,18 @@ bool arg_fits(const String& value, size_t cap) {
   return cap > 0 && value.length() <= cap - 1;
 }
 
-uint16_t parse_interval_arg(const String& value, uint16_t fallback) {
-  const long parsed = value.toInt();
-  if (parsed <= 0 || parsed > 65535) return fallback;
-  return static_cast<uint16_t>(parsed);
+bool parse_interval_arg(const String& value, uint16_t& out) {
+  if (value.length() == 0) return false;
+  uint32_t parsed = 0;
+  for (size_t i = 0; i < value.length(); ++i) {
+    const char c = value[i];
+    if (c < '0' || c > '9') return false;
+    parsed = parsed * 10U + static_cast<uint32_t>(c - '0');
+    if (parsed > 65535U) return false;
+  }
+  if (parsed == 0) return false;
+  out = static_cast<uint16_t>(parsed);
+  return true;
 }
 
 bool parse_percent_arg(const String& value, uint8_t& out) {
@@ -169,7 +194,10 @@ void section_start(String& html, const char* id, const char* title,
 
 const char* focus_for_validation_error(const char* error) {
   if (error == nullptr) return nullptr;
-  if (std::strncmp(error, "rotation", 8) == 0) return "display";
+  if (std::strncmp(error, "rotation", 8) == 0 ||
+      std::strncmp(error, "note", 4) == 0) {
+    return "display";
+  }
   if (std::strncmp(error, "purifier", 8) == 0) return "purifier";
   if (std::strncmp(error, "docker", 6) == 0 ||
       std::strncmp(error, "Docker", 6) == 0) {
@@ -271,8 +299,14 @@ String page_foot(const char* extra = "") {
 }
 }  // namespace
 
-WebServerService::WebServerService(NvsSettings& settings, int port)
-    : settings_(settings), server_(port) {}
+WebServerService::WebServerService(NvsSettings& settings, int port,
+                                   const Settings* auth_override)
+    : settings_(settings), server_(port) {
+  if (auth_override != nullptr) {
+    auth_override_ = *auth_override;
+    auth_override_valid_ = true;
+  }
+}
 
 void WebServerService::begin(bool rescue_mode) {
   rescue_mode_ = rescue_mode;
@@ -290,7 +324,8 @@ void WebServerService::begin(bool rescue_mode) {
   static const char* kCsrfHeaders[] = {"Origin", "Sec-Fetch-Site"};
   server_.collectHeaders(kCsrfHeaders, 2);
   server_.setRequestBodyLimit(kMaxConfigBodyBytes);
-  server_.setRequestBodyLimit("/update", kMaxUploadBytes + 16384);
+  server_.setRequestBodyLimit("/update",
+                             kMaxUploadBytes + UploadTracker::kMultipartOverheadBytes);
   setup_routes(rescue_mode);
   server_.begin();
   started_ = true;
@@ -314,8 +349,33 @@ void WebServerService::setup_routes(bool rescue_mode) {
 }
 
 bool WebServerService::authorized() {
-  const Settings s = settings_.get();
+  auth_blocked_ = false;
+  auth_retry_after_s_ = 0;
+  const Settings s = auth_override_valid_ ? auth_override_ : settings_.get();
   const IPAddress remote = server_.client().remoteIP();
+  const uint32_t now_ms = millis();
+
+  const auto set_blocked = [&](uint32_t until_ms) {
+    const uint32_t remaining = until_ms - now_ms;
+    auth_retry_after_s_ = (remaining + 999U) / 1000U;
+    if (auth_retry_after_s_ == 0) auth_retry_after_s_ = 1;
+    auth_blocked_ = true;
+  };
+
+  if (global_auth_block_until_ms_ != 0) {
+    if (static_cast<int32_t>(now_ms - global_auth_block_until_ms_) < 0) {
+      set_blocked(global_auth_block_until_ms_);
+      return false;
+    }
+    global_auth_block_until_ms_ = 0;
+    global_auth_failures_ = 0;
+  }
+  if (global_auth_failures_ > 0 &&
+      static_cast<uint32_t>(now_ms - global_auth_window_ms_) >=
+          kAuthFailureWindowMs) {
+    global_auth_failures_ = 0;
+  }
+
   AuthThrottle* slot = nullptr;
   for (size_t i = 0; i < kAuthSlots; ++i) {
     if (auth_[i].ip == remote) {
@@ -323,7 +383,16 @@ bool WebServerService::authorized() {
       break;
     }
   }
+  if (slot != nullptr && slot->block_until_ms == 0 && slot->failures > 0 &&
+      static_cast<uint32_t>(now_ms - slot->last_failure_ms) >=
+          kAuthFailureWindowMs) {
+    slot->failures = 0;
+    slot->last_failure_ms = 0;
+  }
   if (slot == nullptr) {
+    // Reuse an empty slot first, then an expired block/failure window, then a
+    // clean slot. Never evict an active block or live failure counter:
+    // rotating source addresses must not reset the failed-attempt limit.
     for (size_t i = 0; i < kAuthSlots; ++i) {
       if (auth_[i].ip == IPAddress(0, 0, 0, 0)) {
         slot = &auth_[i];
@@ -331,40 +400,98 @@ bool WebServerService::authorized() {
       }
     }
     if (slot == nullptr) {
-      slot = &auth_[auth_next_++ % kAuthSlots];
+      for (size_t i = 0; i < kAuthSlots; ++i) {
+        if (auth_[i].block_until_ms != 0 &&
+            static_cast<int32_t>(now_ms - auth_[i].block_until_ms) >= 0) {
+          slot = &auth_[i];
+          break;
+        }
+        if (auth_[i].block_until_ms == 0 && auth_[i].failures > 0 &&
+            static_cast<uint32_t>(now_ms - auth_[i].last_failure_ms) >=
+                kAuthFailureWindowMs) {
+          slot = &auth_[i];
+          break;
+        }
+      }
+    }
+    if (slot == nullptr) {
+      for (size_t i = 0; i < kAuthSlots; ++i) {
+        if (auth_[i].block_until_ms == 0 && auth_[i].failures == 0) {
+          slot = &auth_[i];
+          break;
+        }
+      }
+    }
+    if (slot == nullptr) {
+      // Every slot is blocked or holds live failures: reject the new address
+      // instead of displacing a counter (the IP-rotation bypass).
+      static uint32_t last_full_log_ms = 0;
+      if (last_full_log_ms == 0 ||
+          static_cast<uint32_t>(now_ms - last_full_log_ms) >= 5000U) {
+        last_full_log_ms = now_ms;
+        LOGW("web: auth throttle table full of active failures, rejecting");
+      }
+      set_blocked(now_ms + kAuthBlockMs);
+      return false;
     }
     slot->ip = remote;
     slot->failures = 0;
+    slot->last_failure_ms = 0;
     slot->block_until_ms = 0;
   }
   if (slot->block_until_ms != 0 &&
-      static_cast<int32_t>(millis() - slot->block_until_ms) < 0) {
+      static_cast<int32_t>(now_ms - slot->block_until_ms) < 0) {
+    set_blocked(slot->block_until_ms);
     return false;
+  }
+  if (slot->block_until_ms != 0) {
+    slot->failures = 0;
+    slot->last_failure_ms = 0;
+    slot->block_until_ms = 0;
   }
   const bool ok = server_.authenticate(s.admin_user, s.admin_password);
   if (ok) {
     slot->failures = 0;
+    slot->last_failure_ms = 0;
     slot->block_until_ms = 0;
     return true;
   }
-  if (slot->failures < 5) ++slot->failures;
-  if (slot->failures >= 5) {
-    slot->block_until_ms = millis() + 30000U;
+  slot->last_failure_ms = now_ms;
+  if (slot->failures < kAuthFailureLimit) ++slot->failures;
+  if (slot->failures >= kAuthFailureLimit) {
+    slot->block_until_ms = now_ms + kAuthBlockMs;
     slot->failures = 0;
+    slot->last_failure_ms = 0;
     LOGW("web: too many failed auth attempts, blocked for 30 s");
+  }
+  if (global_auth_failures_ == 0) {
+    global_auth_window_ms_ = now_ms;
+  }
+  if (global_auth_failures_ < 1000) ++global_auth_failures_;
+  if (global_auth_failures_ >= kGlobalAuthFailureLimit) {
+    global_auth_block_until_ms_ = now_ms + kAuthBlockMs;
+    global_auth_failures_ = 0;
+    LOGW("web: too many failed auth attempts globally, blocked for 30 s");
   }
   return false;
 }
 
 void WebServerService::send_auth_required() {
+  if (auth_blocked_) {
+    server_.sendHeader("Retry-After", String(auth_retry_after_s_));
+    server_.send(429, "text/plain; charset=utf-8", "Too Many Requests");
+    auth_blocked_ = false;
+    return;
+  }
   server_.requestAuthentication();
 }
 
 bool WebServerService::validate_csrf() {
+  // The token is generated once per boot and stays stable for all open tabs;
+  // it is not rotated on a timer (which would break long-lived config pages).
   if (csrf_token_[0] == '\0') return false;
   const String token = server_.arg("csrf");
-  return token.length() == std::strlen(csrf_token_) &&
-         std::strcmp(token.c_str(), csrf_token_) == 0;
+  return net_auth::constant_time_equals(token, csrf_token_);
 }
 
 bool WebServerService::same_origin_request() {
@@ -376,17 +503,30 @@ bool WebServerService::same_origin_request() {
   return same_origin(server_.header("Origin"), server_.hostHeader());
 }
 
-void WebServerService::fail_upload(const char* reason) {
-  LOGW("update: %s", reason != nullptr ? reason : "upload failed");
+void WebServerService::abort_upload(bool stop_client, bool apply_backlight) {
+  const bool owned_flash = upload_flash_locked_;
+  if (upload_paused_ || upload_ok_) Update.abort();
   if (upload_paused_) {
-    Update.abort();
     render_resume();
-    apply_current_backlight();
     upload_paused_ = false;
+  }
+  if (owned_flash) {
+    // Only release the panel hold if this upload acquired the flash guard;
+    // a rejected request must not wake the screen during a GitHub OTA.
+    backlight_release_hold();
+    if (apply_backlight) apply_current_backlight();
+    flash_unlock();
+    upload_flash_locked_ = false;
   }
   upload_allowed_ = false;
   upload_ok_ = false;
-  server_.client().stop();
+  upload_tracker_.reset();
+  if (stop_client) server_.client().stop();
+}
+
+void WebServerService::fail_upload(const char* reason) {
+  LOGW("update: %s", reason != nullptr ? reason : "upload failed");
+  abort_upload(true, true);
 }
 
 void WebServerService::loop() {
@@ -406,6 +546,9 @@ void WebServerService::apply_config_form(Settings& s) {
   copy_arg(server_.arg("wifi_ssid"), s.wifi_ssid, sizeof(s.wifi_ssid));
   copy_arg(server_.arg("wifi_pass"), s.wifi_password,
            sizeof(s.wifi_password), true);
+  if (server_.hasArg("clear_wifi_pass")) {
+    std::memset(s.wifi_password, 0, sizeof(s.wifi_password));
+  }
   copy_arg(server_.arg("admin_user"), s.admin_user, sizeof(s.admin_user));
   copy_arg(server_.arg("admin_pass"), s.admin_password,
            sizeof(s.admin_password), true);
@@ -433,9 +576,6 @@ void WebServerService::apply_config_form(Settings& s) {
   const String opencode_token = server_.arg("opencode_token");
   copy_arg(docker_url, s.docker_url, sizeof(s.docker_url));
   copy_arg(docker_token, s.docker_token, sizeof(s.docker_token), true);
-  char selection_error[192] = {};
-  parse_docker_selection(server_.arg("docker_selected").c_str(), s,
-                         selection_error, sizeof(selection_error));
   copy_arg(transmission_url, s.transmission_url, sizeof(s.transmission_url));
   copy_arg(transmission_user, s.transmission_user,
            sizeof(s.transmission_user));
@@ -477,26 +617,11 @@ void WebServerService::apply_config_form(Settings& s) {
   }
 
   s.rotation_enabled = server_.hasArg("rotation_enabled");
-  s.rotation_interval_s =
-      parse_interval_arg(server_.arg("rotation_interval_s"),
-                         s.rotation_interval_s);
-  s.purifier_interval_s =
-      parse_interval_arg(server_.arg("purifier_interval_s"),
-                         s.purifier_interval_s);
+  s.note_enabled = server_.hasArg("note_enabled");
   s.docker_enabled = server_.hasArg("docker_enabled");
-  s.docker_interval_s =
-      parse_interval_arg(server_.arg("docker_interval_s"), s.docker_interval_s);
   s.transmission_enabled = server_.hasArg("transmission_enabled");
-  s.transmission_interval_s = parse_interval_arg(
-      server_.arg("transmission_interval_s"), s.transmission_interval_s);
   s.opencode_enabled = server_.hasArg("opencode_enabled");
-  s.opencode_interval_s = parse_interval_arg(
-      server_.arg("opencode_interval_s"), s.opencode_interval_s);
-
   s.schedule.enabled = server_.hasArg("schedule_enabled");
-  parse_hhmm(server_.arg("evening_start").c_str(), s.schedule.evening_min);
-  parse_hhmm(server_.arg("night_start").c_str(), s.schedule.night_min);
-  parse_hhmm(server_.arg("day_start").c_str(), s.schedule.day_min);
 
   copy_arg(server_.arg("note"), s.note, sizeof(s.note));
   if (server_.hasArg("bright")) {
@@ -539,7 +664,7 @@ String WebServerService::config_page(const String& message,
   format_hhmm(s.schedule.evening_min, evening, sizeof(evening));
   format_hhmm(s.schedule.night_min, night, sizeof(night));
   format_hhmm(s.schedule.day_min, day, sizeof(day));
-  char selected[192] = {};
+  char selected[224] = {};
   if (server_.hasArg("docker_selected")) {
     std::snprintf(selected, sizeof(selected), "%s",
                   server_.arg("docker_selected").c_str());
@@ -608,8 +733,12 @@ String WebServerService::config_page(const String& message,
     h += esc(date_format_label(static_cast<DateFormat>(i)));
     h += "</option>";
   }
-  h += "</select></label><div class=grid>";
-  field(h, "Заметка на экране", "note", s.note);
+  h += "</select></label>";
+  h += "<label class=check><input type=checkbox name=note_enabled ";
+  if (s.note_enabled) h += "checked";
+  h += "> Заметка на главном экране</label>";
+  h += "<div class=grid>";
+  field(h, "Заметка", "note", s.note);
   h += "</div><p class=muted>0% выключает подсветку. Вернуть экран можно "
        "здесь: задайте 1–100% и сохраните.</p></div></details>";
 
@@ -632,14 +761,19 @@ String WebServerService::config_page(const String& message,
 
   section_start(h, "network", "Сеть и доступ",
                 "Wi-Fi, вход, часовой пояс", focus_id, message);
-  h += "<p class=muted>Пароль Wi-Fi оставьте пустым, чтобы не менять.</p>"
+  h += "<p class=muted>Пароль Wi-Fi оставьте пустым, чтобы не менять. "
+       "Для открытой сети отметьте удаление пароля.</p>"
        "<div class=grid>";
   field(h, "SSID", "wifi_ssid", s.wifi_ssid);
   field(h, "Пароль Wi-Fi", "wifi_pass", "", "password");
   field(h, "HTTP Basic user", "admin_user", s.admin_user);
   field(h, "HTTP Basic password", "admin_pass", "", "password");
   field(h, "Часовой пояс (POSIX TZ)", "tz", s.timezone);
-  h += "</div></div></details>";
+  h += "</div>";
+  h += "<label class=check><input type=checkbox name=clear_wifi_pass ";
+  if (server_.hasArg("clear_wifi_pass")) h += "checked";
+  h += "> Удалить пароль Wi-Fi (открытая сеть)</label>";
+  h += "</div></details>";
 
   section_start(h, "weather", "Погода и AQI", "Open-Meteo", focus_id,
                 message);
@@ -696,7 +830,7 @@ String WebServerService::config_page(const String& message,
   field(h, "Интервал, секунд (30..3600)", "docker_interval_s",
         docker_interval_text.c_str(), "number");
   field(h, "Контейнеры на дашборде", "docker_selected", selected, "text",
-        "имена через запятую; пусто — первые 5");
+        "имена через запятую; пусто — первые 6");
   h += "</div><p class=muted>CPU/RAM считаются по видимым контейнерам. "
        "Если socket-proxy закрывает /stats, ресурсы будут показаны как «—»."
        "</p></div></details>";
@@ -790,6 +924,7 @@ String WebServerService::update_page(const String& message) const {
 }
 
 void WebServerService::handle_config_get() {
+  apply_page_security_headers(server_);
   if (!authorized()) {
     send_auth_required();
     return;
@@ -798,6 +933,7 @@ void WebServerService::handle_config_get() {
 }
 
 void WebServerService::handle_config_post() {
+  apply_page_security_headers(server_);
   if (!authorized()) {
     send_auth_required();
     return;
@@ -806,15 +942,22 @@ void WebServerService::handle_config_post() {
     server_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
     return;
   }
-  if (server_.clientContentLength() > static_cast<int>(kMaxConfigBodyBytes)) {
+  const int content_length = server_.clientContentLength();
+  if (content_length < 0) {
+    // Chunked/unknown bodies are already rejected by lib/WebServer, but keep
+    // an explicit guard here: clientContentLength() is negative in that case.
+    server_.send(411, "text/plain; charset=utf-8", "Length Required");
+    return;
+  }
+  if (static_cast<size_t>(content_length) > kMaxConfigBodyBytes) {
     server_.send(413, "text/plain; charset=utf-8", "Request body too large");
     return;
   }
 
   Settings s = settings_.get();
-  const Settings previous = s;
-  // Best-effort copy of every submitted field, so validation errors can
-  // re-render the form without losing the user's other edits.
+  // Single form copy/parse for all submitted fields; validation below only
+  // checks the raw arguments and adjusts strict/typed fields (intervals,
+  // schedule, docker selection) before saving.
   apply_config_form(s);
   auto fail = [&](const char* focus, const char* message) {
     server_.send(400, "text/html; charset=utf-8",
@@ -871,18 +1014,6 @@ void WebServerService::handle_config_post() {
     return;
   }
 
-  copy_arg(wifi_ssid, s.wifi_ssid, sizeof(s.wifi_ssid));
-  copy_arg(wifi_pass, s.wifi_password, sizeof(s.wifi_password), true);
-  copy_arg(admin_user, s.admin_user, sizeof(s.admin_user));
-  copy_arg(admin_pass, s.admin_password, sizeof(s.admin_password), true);
-  copy_arg(timezone, s.timezone, sizeof(s.timezone));
-  copy_arg(weather_lat, s.weather_lat, sizeof(s.weather_lat));
-  copy_arg(weather_lon, s.weather_lon, sizeof(s.weather_lon));
-  copy_arg(ping_gw, s.ping_gw, sizeof(s.ping_gw));
-  copy_arg(ping_vps, s.ping_vps, sizeof(s.ping_vps));
-  copy_arg(ping_dns, s.ping_dns, sizeof(s.ping_dns));
-  copy_arg(ota_url, s.ota_manifest_url, sizeof(s.ota_manifest_url));
-
   const String purifier_ip = server_.arg("purifier_ip");
   const String purifier_token = server_.arg("purifier_token");
   if (purifier_ip.length() > sizeof(s.purifier_ip) - 1 ||
@@ -891,121 +1022,110 @@ void WebServerService::handle_config_post() {
     fail("purifier", "Очиститель: слишком длинный IP или токен");
     return;
   }
-  copy_arg(purifier_ip, s.purifier_ip, sizeof(s.purifier_ip));
-  copy_arg(purifier_token, s.purifier_token, sizeof(s.purifier_token), true);
-  s.purifier_enabled = server_.hasArg("purifier_enabled");
 
   const String docker_url = server_.arg("docker_url");
   const String docker_token = server_.arg("docker_token");
   const String docker_selected = server_.arg("docker_selected");
-  const String transmission_url = server_.arg("transmission_url");
-  const String transmission_user = server_.arg("transmission_user");
-  const String transmission_password = server_.arg("transmission_password");
-  const String opencode_url = server_.arg("opencode_url");
-  const String opencode_token = server_.arg("opencode_token");
   if (!arg_fits(docker_url, sizeof(s.docker_url)) ||
       !arg_fits(docker_token, sizeof(s.docker_token)) ||
-      !arg_fits(docker_selected, 192) ||
-      !arg_fits(transmission_url, sizeof(s.transmission_url)) ||
-      !arg_fits(transmission_user, sizeof(s.transmission_user)) ||
-      !arg_fits(transmission_password, sizeof(s.transmission_password)) ||
-      !arg_fits(opencode_url, sizeof(s.opencode_url)) ||
-      !arg_fits(opencode_token, sizeof(s.opencode_token))) {
-    fail("docker", "Внешние сервисы: слишком длинный адрес или токен");
+      !arg_fits(docker_selected, 224)) {
+    fail("docker", "Docker: слишком длинный адрес, список или токен");
     return;
   }
   if (has_control_chars(docker_url) || has_control_chars(docker_token) ||
-      has_control_chars(docker_selected) ||
-      has_control_chars(transmission_url) ||
-      has_control_chars(transmission_user) ||
-      has_control_chars(transmission_password) ||
-      has_control_chars(opencode_url) || has_control_chars(opencode_token)) {
-    fail("docker", "Внешние сервисы: недопустимые управляющие символы");
+      has_control_chars(docker_selected)) {
+    fail("docker", "Docker: недопустимые управляющие символы");
     return;
   }
-  copy_arg(docker_url, s.docker_url, sizeof(s.docker_url));
-  copy_arg(docker_token, s.docker_token, sizeof(s.docker_token), true);
+
+  const String transmission_url = server_.arg("transmission_url");
+  const String transmission_user = server_.arg("transmission_user");
+  const String transmission_password = server_.arg("transmission_password");
+  if (!arg_fits(transmission_url, sizeof(s.transmission_url)) ||
+      !arg_fits(transmission_user, sizeof(s.transmission_user)) ||
+      !arg_fits(transmission_password, sizeof(s.transmission_password))) {
+    fail("transmission", "Transmission: слишком длинный адрес или логин/пароль");
+    return;
+  }
+  if (has_control_chars(transmission_url) ||
+      has_control_chars(transmission_user) ||
+      has_control_chars(transmission_password)) {
+    fail("transmission", "Transmission: недопустимые управляющие символы");
+    return;
+  }
+
+  const String opencode_url = server_.arg("opencode_url");
+  const String opencode_token = server_.arg("opencode_token");
+  if (!arg_fits(opencode_url, sizeof(s.opencode_url)) ||
+      !arg_fits(opencode_token, sizeof(s.opencode_token))) {
+    fail("opencode", "OpenCode: слишком длинный адрес или токен");
+    return;
+  }
+  if (has_control_chars(opencode_url) || has_control_chars(opencode_token)) {
+    fail("opencode", "OpenCode: недопустимые управляющие символы");
+    return;
+  }
+
   char selection_error[192] = {};
   if (!parse_docker_selection(docker_selected.c_str(), s, selection_error,
                               sizeof(selection_error))) {
     fail("docker", selection_error);
     return;
   }
-  copy_arg(transmission_url, s.transmission_url, sizeof(s.transmission_url));
-  copy_arg(transmission_user, s.transmission_user,
-           sizeof(s.transmission_user));
-  copy_arg(transmission_password, s.transmission_password,
-           sizeof(s.transmission_password), true);
-  copy_arg(opencode_url, s.opencode_url, sizeof(s.opencode_url));
-  copy_arg(opencode_token, s.opencode_token, sizeof(s.opencode_token),
-           true);
 
-  // Empty secret means "keep current" only while the endpoint stays the same.
-  // Changing the host must never forward the old token to a new destination.
-  if (docker_token.length() == 0 &&
-      std::strcmp(s.docker_url, previous.docker_url) != 0) {
-    std::memset(s.docker_token, 0, sizeof(s.docker_token));
-  }
-  if (transmission_password.length() == 0 &&
-      (std::strcmp(s.transmission_url, previous.transmission_url) != 0 ||
-       std::strcmp(s.transmission_user, previous.transmission_user) != 0)) {
-    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
-  }
-  if (opencode_token.length() == 0 &&
-      std::strcmp(s.opencode_url, previous.opencode_url) != 0) {
-    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
-  }
-  if (purifier_token.length() == 0 &&
-      std::strcmp(s.purifier_ip, previous.purifier_ip) != 0) {
-    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
-    s.purifier_enabled = false;
-  }
-  if (server_.hasArg("clear_purifier_token")) {
-    std::memset(s.purifier_token, 0, sizeof(s.purifier_token));
-    s.purifier_enabled = false;
-  }
-  if (server_.hasArg("clear_docker_token")) {
-    std::memset(s.docker_token, 0, sizeof(s.docker_token));
-  }
-  if (server_.hasArg("clear_transmission_password")) {
-    std::memset(s.transmission_password, 0, sizeof(s.transmission_password));
-  }
-  if (server_.hasArg("clear_opencode_token")) {
-    std::memset(s.opencode_token, 0, sizeof(s.opencode_token));
-  }
-
-  s.rotation_enabled = server_.hasArg("rotation_enabled");
-  s.rotation_interval_s =
-      parse_interval_arg(server_.arg("rotation_interval_s"),
-                         s.rotation_interval_s);
-  s.purifier_interval_s =
-      parse_interval_arg(server_.arg("purifier_interval_s"),
-                         s.purifier_interval_s);
-  s.docker_enabled = server_.hasArg("docker_enabled");
-  s.docker_interval_s =
-      parse_interval_arg(server_.arg("docker_interval_s"), s.docker_interval_s);
-  s.transmission_enabled = server_.hasArg("transmission_enabled");
-  s.transmission_interval_s = parse_interval_arg(
-      server_.arg("transmission_interval_s"), s.transmission_interval_s);
-  s.opencode_enabled = server_.hasArg("opencode_enabled");
-  s.opencode_interval_s = parse_interval_arg(
-      server_.arg("opencode_interval_s"), s.opencode_interval_s);
-
-  s.schedule.enabled = server_.hasArg("schedule_enabled");
-  if (!parse_hhmm(server_.arg("evening_start").c_str(), s.schedule.evening_min) ||
-      !parse_hhmm(server_.arg("night_start").c_str(), s.schedule.night_min) ||
-      !parse_hhmm(server_.arg("day_start").c_str(), s.schedule.day_min) ||
-      !night_schedule_valid(s.schedule)) {
-    fail("schedule",
-         "Расписание: укажите время как HH:MM и порядок день < вечер < ночь");
+  auto parse_interval = [&](const char* arg, const char* section,
+                            const char* label, uint16_t& out) {
+    if (!server_.hasArg(arg)) return true;
+    if (!parse_interval_arg(server_.arg(arg), out)) {
+      char message[112];
+      std::snprintf(message, sizeof(message),
+                    "%s: введите целое число секунд 1..65535", label);
+      fail(section, message);
+      return false;
+    }
+    return true;
+  };
+  if (!parse_interval("rotation_interval_s", "display", "Ротация",
+                      s.rotation_interval_s) ||
+      !parse_interval("purifier_interval_s", "purifier", "Очиститель",
+                      s.purifier_interval_s) ||
+      !parse_interval("docker_interval_s", "docker", "Docker",
+                      s.docker_interval_s) ||
+      !parse_interval("transmission_interval_s", "transmission",
+                      "Transmission", s.transmission_interval_s) ||
+      !parse_interval("opencode_interval_s", "opencode", "OpenCode",
+                      s.opencode_interval_s)) {
     return;
   }
+
+  const String evening_start = server_.arg("evening_start");
+  const String night_start = server_.arg("night_start");
+  const String day_start = server_.arg("day_start");
+  uint16_t evening_min = 0;
+  uint16_t night_min = 0;
+  uint16_t day_min = 0;
+  if (!parse_hhmm(evening_start.c_str(), evening_min) ||
+      !parse_hhmm(night_start.c_str(), night_min) ||
+      !parse_hhmm(day_start.c_str(), day_min)) {
+    fail("schedule", "Расписание: укажите время как HH:MM");
+    return;
+  }
+  NightSchedule parsed_schedule{};
+  parsed_schedule.enabled = s.schedule.enabled;
+  parsed_schedule.evening_min = evening_min;
+  parsed_schedule.night_min = night_min;
+  parsed_schedule.day_min = day_min;
+  if (s.schedule.enabled && !night_schedule_valid(parsed_schedule)) {
+    fail("schedule", "Расписание: порядок день < вечер < ночь");
+    return;
+  }
+  s.schedule = parsed_schedule;
+
   const String note = server_.arg("note");
   if (!arg_fits(note, sizeof(s.note)) || has_control_chars(note)) {
     fail("display", "Заметка слишком длинная или содержит управляющие символы");
     return;
   }
-  copy_arg(note, s.note, sizeof(s.note));
 
   if (server_.hasArg("bright")) {
     uint8_t bright = 0;
@@ -1013,7 +1133,6 @@ void WebServerService::handle_config_post() {
       fail("display", "Яркость: введите целое число 0..100");
       return;
     }
-    s.brightness = bright;
   }
   if (server_.hasArg("evening_brightness")) {
     uint8_t evening_bright = 0;
@@ -1022,7 +1141,6 @@ void WebServerService::handle_config_post() {
       fail("display", "Яркость вечера: введите целое число 0..100");
       return;
     }
-    s.evening_brightness = evening_bright;
   }
   if (server_.hasArg("night_brightness")) {
     uint8_t night_bright = 0;
@@ -1030,13 +1148,6 @@ void WebServerService::handle_config_post() {
       fail("display", "Яркость ночи: введите целое число 0..100");
       return;
     }
-    s.night_brightness = night_bright;
-  }
-  s.auto_ota = server_.hasArg("auto_ota");
-  s.weather_enabled = server_.hasArg("weather_enabled");
-  const int date_format = server_.arg("date_format").toInt();
-  if (date_format >= 0 && date_format <= 2) {
-    s.date_format = static_cast<DateFormat>(date_format);
   }
 
   if (s.admin_user[0] == '\0' || s.admin_password[0] == '\0') {
@@ -1087,6 +1198,7 @@ void WebServerService::handle_config_post() {
 }
 
 void WebServerService::handle_update_get() {
+  apply_page_security_headers(server_);
   if (!authorized()) {
     send_auth_required();
     return;
@@ -1095,13 +1207,31 @@ void WebServerService::handle_update_get() {
 }
 
 void WebServerService::handle_logs() {
+  apply_page_security_headers(server_);
   if (!authorized()) {
     send_auth_required();
     return;
   }
-  static char snapshot[100 * 160 + 512];
-  log_snapshot(snapshot, sizeof(snapshot));
-  server_.send(200, "text/plain; charset=utf-8", snapshot);
+  // Stream the ring line-by-line in small chunks so /logs has no static 16 KB
+  // BSS buffer and the log mutex is held only while copying one line.
+  const size_t count = log_count();
+  server_.chunkResponseBegin("text/plain; charset=utf-8");
+  char chunk[1024];
+  size_t used = 0;
+  for (size_t i = 0; i < count; ++i) {
+    char line[192];
+    const size_t len = log_line_copy(i, line, sizeof(line));
+    if (len == 0) continue;
+    if (used + len + 1 > sizeof(chunk)) {
+      if (used > 0) server_.chunkWrite(chunk, used);
+      used = 0;
+    }
+    if (used > 0) chunk[used++] = '\n';
+    std::memcpy(chunk + used, line, len);
+    used += len;
+  }
+  if (used > 0) server_.chunkWrite(chunk, used);
+  server_.chunkResponseEnd();
 }
 
 void WebServerService::handle_upload_write() {
@@ -1110,25 +1240,29 @@ void WebServerService::handle_upload_write() {
   if (up.status == UPLOAD_FILE_START) {
     upload_allowed_ = authorized() && same_origin_request() && validate_csrf();
     upload_ok_ = false;
-    upload_bytes_ = 0;
+    upload_tracker_.reset();
     upload_started_ms_ = millis();
     if (!upload_allowed_) {
       LOGW("update: rejected (auth/origin/csrf)");
-      server_.client().stop();
+      abort_upload(true, false);
       return;
     }
     const int content_length = server_.clientContentLength();
     if (content_length <= 0 ||
-        static_cast<size_t>(content_length) > kMaxUploadBytes) {
+        !upload_tracker_.begin(static_cast<size_t>(content_length),
+                               kMaxUploadBytes)) {
       fail_upload("invalid Content-Length");
       return;
     }
     LOGI("update: upload start %s", log_safe(up.filename).c_str());
+    upload_flash_locked_ = flash_try_lock();
+    if (!upload_flash_locked_) {
+      fail_upload("flash busy (OTA in progress)");
+      return;
+    }
     upload_paused_ = render_pause();
     if (!upload_paused_) {
-      upload_ok_ = false;
-      apply_current_backlight();
-      server_.client().stop();
+      fail_upload("render did not pause");
       return;
     }
     if (!backlight_force_off()) {
@@ -1143,23 +1277,22 @@ void WebServerService::handle_upload_write() {
     upload_ok_ = true;
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!upload_allowed_) {
-      server_.client().stop();
+      abort_upload(true, true);
       return;
     }
-    upload_bytes_ += up.currentSize;
+    if (!upload_tracker_.add_chunk(up.currentSize, kMaxUploadBytes)) {
+      fail_upload("upload exceeds OTA slot");
+      return;
+    }
     const uint32_t elapsed_ms = millis() - upload_started_ms_;
     if (elapsed_ms > kUploadTimeoutMs) {
       fail_upload("upload timeout");
       return;
     }
     if (elapsed_ms > 5000U &&
-        static_cast<uint64_t>(upload_bytes_) * 1000U <
+        static_cast<uint64_t>(upload_tracker_.received_bytes()) * 1000U <
             static_cast<uint64_t>(kMinUploadBytesPerSecond) * elapsed_ms) {
       fail_upload("upload too slow");
-      return;
-    }
-    if (upload_bytes_ > kMaxUploadBytes) {
-      fail_upload("upload exceeds OTA slot");
       return;
     }
     if (upload_ok_ && Update.write(up.buf, up.currentSize) != up.currentSize) {
@@ -1168,52 +1301,46 @@ void WebServerService::handle_upload_write() {
       return;
     }
   } else if (up.status == UPLOAD_FILE_END) {
-    if (upload_bytes_ > kMaxUploadBytes) {
+    if (up.totalSize > kMaxUploadBytes) {
       fail_upload("upload exceeds OTA slot");
+      return;
+    }
+    if (!upload_tracker_.finish(up.totalSize, kMaxUploadBytes)) {
+      fail_upload("upload size mismatch");
       return;
     }
     LOGI("update: upload end, %u bytes", static_cast<unsigned>(up.totalSize));
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     LOGE("update: upload aborted by client");
-    if (upload_paused_) {
-      Update.abort();
-      render_resume();
-      apply_current_backlight();
-      upload_paused_ = false;
-    }
-    upload_allowed_ = false;
-    upload_ok_ = false;
+    abort_upload(true, true);
   }
 }
 
 void WebServerService::handle_upload_done() {
+  apply_page_security_headers(server_);
   if (!authorized()) {
-    if (upload_paused_) {
-      Update.abort();
-      render_resume();
-      apply_current_backlight();
-      upload_paused_ = false;
-    }
-    upload_allowed_ = false;
-    upload_ok_ = false;
+    abort_upload(false, true);
     send_auth_required();
     return;
   }
   if (!validate_csrf()) {
-    if (upload_paused_) {
-      Update.abort();
-      render_resume();
-      apply_current_backlight();
-      upload_paused_ = false;
-    }
-    upload_allowed_ = false;
-    upload_ok_ = false;
+    abort_upload(false, true);
     server_.send(403, "text/plain; charset=utf-8", "CSRF check failed");
     return;
   }
-  if (upload_allowed_ && upload_ok_ && !Update.hasError() && Update.end(true)) {
+  const bool size_ok = upload_tracker_.ready();
+  if (upload_allowed_ && upload_ok_ && size_ok && !Update.hasError() &&
+      Update.end(true)) {
     LOGI("update: firmware written, rebooting");
+    // Committed image: give it a fresh boot-guard budget (rescue exit) while
+    // still relying on the 3-failure rule if the new image crashes.
     boot_guard_clear();
+    if (upload_flash_locked_) {
+      flash_unlock();
+      upload_flash_locked_ = false;
+    }
+    upload_allowed_ = false;
+    upload_ok_ = false;
     server_.send(200, "text/html; charset=utf-8",
                  "<!doctype html><meta charset=utf-8><body style='background:#0b0f14;"
                  "color:#e7edf5;font:18px system-ui;padding:40px'>Прошивка записана. "
@@ -1222,14 +1349,7 @@ void WebServerService::handle_upload_done() {
     ESP.restart();
     return;
   }
-  Update.abort();
-  if (upload_paused_) {
-    render_resume();
-    apply_current_backlight();
-    upload_paused_ = false;
-  }
-  upload_allowed_ = false;
-  upload_ok_ = false;
+  abort_upload(false, true);
   server_.send(500, "text/html; charset=utf-8",
                update_page("Ошибка записи. Проверьте .bin и разделы OTA."));
 }

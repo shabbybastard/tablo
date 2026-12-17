@@ -14,7 +14,7 @@ INSTALL_DIR="${QEMU_INSTALL_DIR:-${HOME}/.local/opt/qemu-xtensa}"
 BIN_DIR="${QEMU_BIN_DIR:-${HOME}/.local/bin}"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "error: this installer supports Linux/WSL2 only" >&2
+  echo "error: this installer supports Linux only" >&2
   exit 1
 fi
 

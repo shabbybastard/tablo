@@ -53,21 +53,19 @@ size_t log_count() {
   return g_count;
 }
 
-void log_snapshot(char* out, size_t cap) {
-  if (!out || cap == 0) return;
+size_t log_line_copy(size_t index, char* out, size_t cap) {
+  if (out == nullptr || cap == 0) return 0;
   out[0] = '\0';
   std::lock_guard<std::mutex> lock(g_log_mutex);
-  size_t written = 0;
+  if (index >= g_count) return 0;
   const size_t start = (g_count == kLines) ? g_head : 0;
-  for (size_t i = 0; i < g_count; ++i) {
-    const char* line = g_lines[(start + i) % kLines];
-    const size_t len = std::strlen(line);
-    if (written + len + 2 >= cap) break;
-    std::memcpy(out + written, line, len);
-    written += len;
-    out[written++] = '\n';
-    out[written] = '\0';
-  }
+  const char* line = g_lines[(start + index) % kLines];
+  const size_t len = std::strlen(line);
+  const size_t n = len < cap - 1 ? len : cap - 1;
+  std::memcpy(out, line, n);
+  out[n] = '\0';
+  return n;
 }
+
 
 }  // namespace tablo

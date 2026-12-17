@@ -6,10 +6,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "core/settings_validate.h"
 #include "core/version.h"
 #include "log_ring.h"
+#include "watchdog.h"
 
 namespace tablo {
 namespace {
@@ -48,7 +50,7 @@ class LimitedBodyStream : public Stream {
   int peek() override { return -1; }
   void flush() override {}
 
-  const String& body() const { return body_; }
+  String take_body() { return std::move(body_); }
   bool truncated() const { return truncated_; }
 
  private:
@@ -78,6 +80,9 @@ bool http_request(const String& url, const HttpRequestOptions& options,
     LOGW("http: unsupported url %s", redact_url(url).c_str());
     return false;
   }
+  // All HTTP(S) calls run on the blocking net-IO worker; keep its TWDT and
+  // heartbeat fresh around potentially long TLS exchanges.
+  watchdog_kick(WatchdogTask::NetPoll);
   const char* method = options.method != nullptr ? options.method : "GET";
   const bool post = std::strcmp(method, "POST") == 0;
   if (post && options.body == nullptr && options.body_len > 0) {
@@ -99,8 +104,9 @@ bool http_request(const String& url, const HttpRequestOptions& options,
       (options.bearer_token != nullptr && options.bearer_token[0] != '\0') ||
       (options.username != nullptr && options.username[0] != '\0') ||
       (options.header_name != nullptr && options.header_name[0] != '\0');
-  http.setFollowRedirects(has_credentials ? HTTPC_DISABLE_FOLLOW_REDIRECTS
-                                          : HTTPC_STRICT_FOLLOW_REDIRECTS);
+  const bool follow_redirects = options.allow_redirects && !has_credentials;
+  http.setFollowRedirects(follow_redirects ? HTTPC_STRICT_FOLLOW_REDIRECTS
+                                            : HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.setReuse(false);
   http.setUserAgent(String("tablo/") + kFwVersion);
 
@@ -186,7 +192,7 @@ bool http_request(const String& url, const HttpRequestOptions& options,
       written >= 0 && !sink.truncated() &&
       (announced <= 0 ||
        static_cast<size_t>(written) == static_cast<size_t>(announced));
-  out.body = sink.body();
+  out.body = sink.take_body();
   const bool truncated = sink.truncated();
   if (!complete) {
     LOGW("http: %s status=%d read=%d expected=%d got=%u%s",
@@ -196,6 +202,7 @@ bool http_request(const String& url, const HttpRequestOptions& options,
   }
   http.end();
   stream_client->stop();
+  watchdog_kick(WatchdogTask::NetPoll);
   delay(40);
   return complete;
 }

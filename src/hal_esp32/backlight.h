@@ -17,6 +17,10 @@ bool backlight_is_off();
  */
 bool backlight_force_off();
 
+/** Keep the panel off while an OTA/flash operation owns the UI. */
+void backlight_hold_off();
+void backlight_release_hold();
+
 /** Recompute PWM from the current AppState brightness/display mode. */
 void apply_current_backlight();
 

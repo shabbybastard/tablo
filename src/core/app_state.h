@@ -63,9 +63,9 @@ struct ExternalInfo {
   uint32_t updated_uptime_s = 0;
 };
 
-constexpr size_t kMaxDockerContainers = 5;
+constexpr size_t kMaxDockerContainers = 6;
 constexpr size_t kMaxDockerAvailable = 16;
-constexpr size_t kMaxDockerSelected = 5;
+constexpr size_t kMaxDockerSelected = 6;
 
 struct DockerContainer {
   char name[32] = "";
@@ -89,7 +89,7 @@ struct DockerInfo {
   char selected[kMaxDockerSelected][32] = {};
   DockerContainer containers[kMaxDockerContainers];
   bool resources_valid = false;
-  uint8_t cpu_pct = 0;
+  uint16_t cpu_pct = 0;
   uint8_t ram_pct = 0;
   uint32_t updated_uptime_s = 0;
 };
@@ -137,6 +137,7 @@ struct OpenCodeInfo {
   char status[48] = "";
   char overall[16] = "";  // operational / degraded / outage / unknown
   bool stale = false;
+  bool peak = false;  // upstream reports weekday peak-hours pricing
   // inference, go in that order.
   char components[kOpenCodeComponentCount][16] = {};
   // rolling (5h), weekly, monthly in that order.
@@ -228,6 +229,7 @@ struct AppState {
   uint32_t ram_total = 0;
   bool rotation_enabled = true;
   uint16_t rotation_interval_s = 30;
+  bool note_enabled = true;
   uint16_t purifier_interval_s = 300;
   uint32_t revision = 0;
   SetupInfo setup;

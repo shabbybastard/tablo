@@ -1,6 +1,7 @@
 CXX ?= c++
 CXXFLAGS ?= -std=c++17 -O2 -g -Wall -Wextra
-CPPFLAGS += -I../../src -I../../include -I../../src/core
+override CXXFLAGS += -UNDEBUG
+CPPFLAGS += -DTABLO_PREVIEW -I../../src -I../../include -I../../src/core
 LDFLAGS += -pthread
 
 BUILD_DIR := build
@@ -19,6 +20,7 @@ SOURCES := \
 	../../src/core/date_format.cpp \
 	../../src/core/settings_json.cpp \
 	../../src/core/settings_validate.cpp \
+	../../src/hal_esp32/flash_guard.cpp \
 	test_core.cpp
 
 HEADERS := \
@@ -35,6 +37,7 @@ HEADERS := \
 	../../src/core/settings_validate.h \
 	../../src/core/state_store.h \
 	../../src/core/transmission.h \
+	../../src/core/upload_tracker.h \
 	../../src/core/version.h
 
 .PHONY: run clean

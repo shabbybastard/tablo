@@ -11,9 +11,13 @@ include/secrets.h
 
 # Local agent instructions (kept out of the repository by project request)
 AGENTS.md
+UI_STYLEGUIDE.md
 
 # Local audit reports
 audit/
+
+# Interrupted font generation temp files (fonts cache lives under build/)
+src/ui/fonts/*.c.tmp
 
 # Generated WASM preview artifacts
 preview/tablo.js

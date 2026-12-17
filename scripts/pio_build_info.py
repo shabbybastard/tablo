@@ -23,7 +23,7 @@ def read_version_file():
         return ""
 
 
-version = os.environ.get("FW_VERSION", "").strip() or read_version_file() or "0.0.0-dev"
+version = os.environ.get("FW_VERSION", "").strip() or read_version_file() or "0.0.0"
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
     raise SystemExit(f"[tablo] invalid FW_VERSION '{version}' (expected X.Y.Z)")
 print(f"[tablo] FW_VERSION={version}")

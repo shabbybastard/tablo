@@ -93,6 +93,22 @@ static_assert(kSettingsV4PreModesSize < sizeof(Settings),
 static_assert(kBlobV4PreModesSize < sizeof(SettingsBlob),
               "pre-modes v4 blob must be smaller than the current one");
 
+// Loading dispatches on getBytesLength() alone because Preferences::getBytes
+// rejects a smaller destination buffer. Keep every version's blob size unique
+// so a future layout change cannot silently alias two variants.
+constexpr bool unique_blob_sizes() {
+  constexpr size_t sizes[] = {kBlobV1Size, kBlobV2Size, kBlobV3Size,
+                              kBlobV4PreModesSize, kBlobV4Size, kBlobV5Size};
+  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+    for (size_t j = i + 1; j < sizeof(sizes) / sizeof(sizes[0]); ++j) {
+      if (sizes[i] == sizes[j]) return false;
+    }
+  }
+  return true;
+}
+static_assert(unique_blob_sizes(),
+              "NVS blob sizes must be unique for length-based dispatch");
+
 // Exact binary layouts of historical NVS blobs. The legacy prefix is copied as
 // raw bytes into a default-initialized current Settings, then the version
 // fixups below reset/translate fields added in later versions.
@@ -106,26 +122,6 @@ struct LegacySettingsBlob {
   uint8_t padding;
   uint8_t settings[LegacySettingsBytes];
 };
-
-struct SettingsBlobHeader {
-  uint32_t magic;
-  uint16_t version;
-  uint16_t size;
-  uint32_t sd_hash;
-  bool sd_hash_valid;
-  uint8_t padding;
-};
-static_assert(offsetof(SettingsBlobHeader, magic) ==
-                      offsetof(SettingsBlob, magic) &&
-                  offsetof(SettingsBlobHeader, version) ==
-                      offsetof(SettingsBlob, version) &&
-                  offsetof(SettingsBlobHeader, size) ==
-                      offsetof(SettingsBlob, size) &&
-                  offsetof(SettingsBlobHeader, sd_hash) ==
-                      offsetof(SettingsBlob, sd_hash) &&
-                  offsetof(SettingsBlobHeader, sd_hash_valid) ==
-                      offsetof(SettingsBlob, sd_hash_valid),
-              "NVS blob header layout changed");
 
 using SettingsBlobV1 = LegacySettingsBlob<kSettingsV1Size>;
 using SettingsBlobV2 = LegacySettingsBlob<kSettingsV2Size>;
@@ -338,89 +334,80 @@ void NvsSettings::load_locked() {
 
   if (blob_present) {
     const size_t blob_length = prefs_.getBytesLength(kBlobKey);
-    SettingsBlobHeader header{};
-    if (blob_length >= sizeof(header) &&
-        prefs_.getBytes(kBlobKey, &header, sizeof(header)) == sizeof(header) &&
-        header.magic == kBlobMagic) {
-      if (header.version == kBlobVersion &&
-          blob_length == sizeof(SettingsBlob) &&
-          header.size == sizeof(Settings)) {
-        blob_loaded = read_blob_variant<sizeof(Settings), sizeof(SettingsBlob)>(
-            prefs_, kBlobVersion, sizeof(Settings), settings_, sd_hash_,
-            sd_hash_valid_, migrated_);
-        if (blob_loaded) {
-          // V4 written before the scale marker used tail padding for this
-          // byte. Any value other than 2 means raw duty must be converted.
-          if (settings_.brightness_scale != 2) {
-            settings_.brightness_scale = 1;
-          }
+    // Preferences::getBytes() fails when the destination is smaller than the
+    // stored blob, so dispatch on the stored length and let each variant read
+    // the exact matching size (verifying magic/version/size itself).
+    if (blob_length == sizeof(SettingsBlob)) {
+      blob_loaded = read_blob_variant<sizeof(Settings), sizeof(SettingsBlob)>(
+          prefs_, kBlobVersion, sizeof(Settings), settings_, sd_hash_,
+          sd_hash_valid_, migrated_);
+      if (blob_loaded) {
+        // V4 written before the scale marker used tail padding for this
+        // byte. Any value other than 2 means raw duty must be converted.
+        if (settings_.brightness_scale != 2) {
+          settings_.brightness_scale = 1;
         }
-      } else if (header.version == 4 && blob_length == kBlobV4Size &&
-                 header.size == kSettingsV4Size) {
-        blob_loaded = read_blob_variant<kSettingsV4Size, kBlobV4Size>(
-            prefs_, 4, kSettingsV4Size, settings_, sd_hash_, sd_hash_valid_,
-            migrated_);
-        if (blob_loaded) {
-          // The v4 blob has no layout byte; its tail padding is not data.
-          settings_.note_enabled = Settings{}.note_enabled;
-          if (settings_.brightness_scale != 2) {
-            settings_.brightness_scale = 1;
-          }
-          migrated_ = true;
+      }
+    } else if (blob_length == kBlobV4Size) {
+      blob_loaded = read_blob_variant<kSettingsV4Size, kBlobV4Size>(
+          prefs_, 4, kSettingsV4Size, settings_, sd_hash_, sd_hash_valid_,
+          migrated_);
+      if (blob_loaded) {
+        // The v4 blob has no layout byte; its tail padding is not data.
+        settings_.note_enabled = Settings{}.note_enabled;
+        if (settings_.brightness_scale != 2) {
+          settings_.brightness_scale = 1;
         }
-      } else if (header.version == 4 && blob_length == kBlobV4PreModesSize &&
-                 header.size == kSettingsV4PreModesSize) {
-        blob_loaded =
-            read_blob_variant<kSettingsV4PreModesSize, kBlobV4PreModesSize>(
-                prefs_, 4, kSettingsV4PreModesSize, settings_, sd_hash_,
-                sd_hash_valid_, migrated_);
-        if (blob_loaded) {
-          const Settings defaults{};
-          settings_.evening_brightness = defaults.evening_brightness;
-          settings_.night_brightness = defaults.night_brightness;
-          settings_.brightness =
-              duty_to_brightness_percent(settings_.brightness);
-          settings_.brightness_scale = 2;
-          settings_.note_enabled = defaults.note_enabled;
-          migrated_ = true;
-        }
-      } else if (header.version == 3 && blob_length == kBlobV3Size &&
-                 header.size == kSettingsV3Size) {
-        blob_loaded = read_blob_variant<kSettingsV3Size, kBlobV3Size>(
-            prefs_, 3, kSettingsV3Size, settings_, sd_hash_, sd_hash_valid_,
-            migrated_);
-        if (blob_loaded) {
-          reset_post_v3_fields(settings_);
-          migrated_ = true;
-        }
-      } else if (header.version == 2 && blob_length == kBlobV2Size &&
-                 header.size == kSettingsV2Size) {
-        blob_loaded = read_blob_variant<kSettingsV2Size, kBlobV2Size>(
-            prefs_, 2, kSettingsV2Size, settings_, sd_hash_, sd_hash_valid_,
-            migrated_);
-        if (blob_loaded) {
-          // The two tail-padding bytes of the old blob landed in the first
-          // new fields; make sure they are not interpreted as configuration.
-          settings_.purifier_enabled = false;
-          settings_.purifier_ip[0] = '\0';
-          settings_.purifier_token[0] = '\0';
-          reset_post_v3_fields(settings_);
-          migrated_ = true;
-        }
-      } else if (header.version == 1 && blob_length == kBlobV1Size &&
-                 header.size == kSettingsV1Size) {
-        blob_loaded = read_blob_variant<kSettingsV1Size, kBlobV1Size>(
-            prefs_, 1, kSettingsV1Size, settings_, sd_hash_, sd_hash_valid_,
-            migrated_);
-        if (blob_loaded) {
-          settings_.date_format = DateFormat::DayMonthWeekday;
-          settings_.weather_enabled = true;
-          settings_.purifier_enabled = false;
-          settings_.purifier_ip[0] = '\0';
-          settings_.purifier_token[0] = '\0';
-          reset_post_v3_fields(settings_);
-          migrated_ = true;
-        }
+        migrated_ = true;
+      }
+    } else if (blob_length == kBlobV4PreModesSize) {
+      blob_loaded =
+          read_blob_variant<kSettingsV4PreModesSize, kBlobV4PreModesSize>(
+              prefs_, 4, kSettingsV4PreModesSize, settings_, sd_hash_,
+              sd_hash_valid_, migrated_);
+      if (blob_loaded) {
+        const Settings defaults{};
+        settings_.evening_brightness = defaults.evening_brightness;
+        settings_.night_brightness = defaults.night_brightness;
+        settings_.brightness =
+            duty_to_brightness_percent(settings_.brightness);
+        settings_.brightness_scale = 2;
+        settings_.note_enabled = defaults.note_enabled;
+        migrated_ = true;
+      }
+    } else if (blob_length == kBlobV3Size) {
+      blob_loaded = read_blob_variant<kSettingsV3Size, kBlobV3Size>(
+          prefs_, 3, kSettingsV3Size, settings_, sd_hash_, sd_hash_valid_,
+          migrated_);
+      if (blob_loaded) {
+        reset_post_v3_fields(settings_);
+        migrated_ = true;
+      }
+    } else if (blob_length == kBlobV2Size) {
+      blob_loaded = read_blob_variant<kSettingsV2Size, kBlobV2Size>(
+          prefs_, 2, kSettingsV2Size, settings_, sd_hash_, sd_hash_valid_,
+          migrated_);
+      if (blob_loaded) {
+        // The two tail-padding bytes of the old blob landed in the first
+        // new fields; make sure they are not interpreted as configuration.
+        settings_.purifier_enabled = false;
+        settings_.purifier_ip[0] = '\0';
+        settings_.purifier_token[0] = '\0';
+        reset_post_v3_fields(settings_);
+        migrated_ = true;
+      }
+    } else if (blob_length == kBlobV1Size) {
+      blob_loaded = read_blob_variant<kSettingsV1Size, kBlobV1Size>(
+          prefs_, 1, kSettingsV1Size, settings_, sd_hash_, sd_hash_valid_,
+          migrated_);
+      if (blob_loaded) {
+        settings_.date_format = DateFormat::DayMonthWeekday;
+        settings_.weather_enabled = true;
+        settings_.purifier_enabled = false;
+        settings_.purifier_ip[0] = '\0';
+        settings_.purifier_token[0] = '\0';
+        reset_post_v3_fields(settings_);
+        migrated_ = true;
       }
     }
   }

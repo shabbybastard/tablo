@@ -41,10 +41,11 @@ constexpr int LCD_SPI_CS = 39;
 constexpr int LCD_SPI_SCK = 48;
 constexpr int LCD_SPI_MOSI = 47;
 
-// Backlight PWM. 20 kHz is near the top of the audible range: the original
-// 1 kHz PWM made the panel backlight circuit whine at intermediate brightness.
+// Backlight PWM. 15 kHz is a compromise between the two 4848S040 batches:
+// 1 kHz PWM whined, while 20 kHz made the panel go dark below ~85-95%
+// brightness on boards whose backlight driver cannot follow fast PWM.
 constexpr int LCD_BACKLIGHT = 38;
-constexpr int LCD_BACKLIGHT_HZ = 20000;
+constexpr int LCD_BACKLIGHT_HZ = 15000;
 constexpr int LCD_BACKLIGHT_BITS = 10;
 
 // GT911 capacitive touch.

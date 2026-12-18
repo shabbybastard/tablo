@@ -216,6 +216,8 @@ void NetWorker::sync_external_config(const Settings& settings) {
   g_state.update_rotation(state.rotation_enabled, state.rotation_interval_s);
   g_state.update_note_enabled(state.note_enabled);
   g_state.update_purifier_interval(state.purifier_interval_s);
+  g_state.update_backlight_config(state.backlight_pwm_hz,
+                                  state.backlight_min_duty);
 }
 
 bool NetWorker::settings_unchanged(uint32_t generation) const {

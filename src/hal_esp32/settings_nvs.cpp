@@ -17,7 +17,7 @@ namespace {
 constexpr const char* kNamespace = "tablo";
 constexpr const char* kBlobKey = "settings";
 constexpr uint32_t kBlobMagic = 0x54424C53u;  // "TBLS"
-constexpr uint16_t kBlobVersion = 5;
+constexpr uint16_t kBlobVersion = 6;
 // Layout from the first public release: used only to migrate existing devices.
 constexpr uint16_t kSettingsV1Size = 766;
 constexpr size_t kBlobV1Size = 780;
@@ -32,17 +32,20 @@ constexpr size_t kBlobV2Size = 784;
 // All older prefixes must stay byte-identical. Any future version must append
 // fields only and add explicit sizeof/offsetof asserts for the previous layout
 // before bumping kBlobVersion; changing existing field order/alignment would
-// break reading stored v1-v5 blobs.
+// break reading stored v1-v6 blobs.
 constexpr uint16_t kSettingsV3Size = 818;
 constexpr size_t kBlobV3Size = 832;
 // Version 4 is the 1.1.x settings layout (rotation, external services,
 // Docker selection, per-mode brightness). Version 5 keeps the v4 prefix
 // byte-identical and appends note_enabled plus the sixth Docker selection
-// slot after the v4 fields.
+// slot after the v4 fields. Version 6 appends the backlight PWM frequency and
+// minimum duty after the v5 fields.
 constexpr uint16_t kSettingsV4Size = 1608;
 constexpr size_t kBlobV4Size = 1624;
 constexpr uint16_t kSettingsV5Size = 1642;
 constexpr size_t kBlobV5Size = 1656;
+constexpr uint16_t kSettingsV6Size = 1646;
+constexpr size_t kBlobV6Size = 1660;
 static_assert(offsetof(Settings, date_format) == kSettingsV1Size,
               "new Settings fields must be appended after the v1 layout");
 static_assert(offsetof(Settings, purifier_enabled) == kSettingsV2Size,
@@ -54,8 +57,13 @@ static_assert(offsetof(Settings, note_enabled) == kSettingsV4Size,
 static_assert(offsetof(Settings, docker_selected_extra) ==
                   kSettingsV4Size + 1,
               "v5 Docker slot must be appended after note_enabled");
-static_assert(sizeof(Settings) == kSettingsV5Size,
-              "v5 Settings layout changed");
+static_assert(offsetof(Settings, backlight_pwm_hz) == kSettingsV5Size,
+              "v6 backlight PWM must be appended after the v5 layout");
+static_assert(offsetof(Settings, backlight_min_duty) ==
+                  kSettingsV5Size + 2,
+              "v6 minimum duty must follow the PWM frequency");
+static_assert(sizeof(Settings) == kSettingsV6Size,
+              "v6 Settings layout changed");
 
 struct SettingsBlob {
   uint32_t magic;
@@ -75,8 +83,8 @@ static_assert(offsetof(SettingsBlob, settings) + kSettingsV2Size <= kBlobV2Size 
               "v2 blob layout changed");
 static_assert(offsetof(SettingsBlob, settings) + kSettingsV3Size == kBlobV3Size,
               "v3 blob layout changed");
-static_assert(sizeof(SettingsBlob) == kBlobV5Size,
-              "v5 blob layout changed");
+static_assert(sizeof(SettingsBlob) == kBlobV6Size,
+              "v6 blob layout changed");
 
 // Earlier v4 build before evening/night brightness was appended. Its
 // Settings size is aligned to sizeof(Settings), so it is one byte larger than
@@ -97,8 +105,10 @@ static_assert(kBlobV4PreModesSize < sizeof(SettingsBlob),
 // rejects a smaller destination buffer. Keep every version's blob size unique
 // so a future layout change cannot silently alias two variants.
 constexpr bool unique_blob_sizes() {
-  constexpr size_t sizes[] = {kBlobV1Size, kBlobV2Size, kBlobV3Size,
-                              kBlobV4PreModesSize, kBlobV4Size, kBlobV5Size};
+  constexpr size_t sizes[] = {kBlobV1Size,   kBlobV2Size,
+                              kBlobV3Size,   kBlobV4PreModesSize,
+                              kBlobV4Size,   kBlobV5Size,
+                              kBlobV6Size};
   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
     for (size_t j = i + 1; j < sizeof(sizes) / sizeof(sizes[0]); ++j) {
       if (sizes[i] == sizes[j]) return false;
@@ -128,12 +138,14 @@ using SettingsBlobV2 = LegacySettingsBlob<kSettingsV2Size>;
 using SettingsBlobV3 = LegacySettingsBlob<kSettingsV3Size>;
 using SettingsBlobV4 = LegacySettingsBlob<kSettingsV4Size>;
 using SettingsBlobV4PreModes = LegacySettingsBlob<kSettingsV4PreModesSize>;
+using SettingsBlobV5 = LegacySettingsBlob<kSettingsV5Size>;
 static_assert(sizeof(SettingsBlobV1) == kBlobV1Size, "v1 blob size changed");
 static_assert(sizeof(SettingsBlobV2) == kBlobV2Size, "v2 blob size changed");
 static_assert(sizeof(SettingsBlobV3) == kBlobV3Size, "v3 blob size changed");
 static_assert(sizeof(SettingsBlobV4) == kBlobV4Size, "v4 blob size changed");
 static_assert(sizeof(SettingsBlobV4PreModes) == kBlobV4PreModesSize,
               "pre-modes v4 blob size changed");
+static_assert(sizeof(SettingsBlobV5) == kBlobV5Size, "v5 blob size changed");
 static_assert(offsetof(SettingsBlobV1, settings) ==
                   offsetof(SettingsBlob, settings) &&
               offsetof(SettingsBlobV2, settings) ==
@@ -143,6 +155,8 @@ static_assert(offsetof(SettingsBlobV1, settings) ==
               offsetof(SettingsBlobV4, settings) ==
                   offsetof(SettingsBlob, settings) &&
               offsetof(SettingsBlobV4PreModes, settings) ==
+                  offsetof(SettingsBlob, settings) &&
+              offsetof(SettingsBlobV5, settings) ==
                   offsetof(SettingsBlob, settings),
               "legacy blob settings offsets changed");
 
@@ -177,6 +191,8 @@ void reset_post_v3_fields(Settings& settings) {
   settings.brightness = duty_to_brightness_percent(settings.brightness);
   settings.brightness_scale = 2;
   settings.note_enabled = defaults.note_enabled;
+  settings.backlight_pwm_hz = defaults.backlight_pwm_hz;
+  settings.backlight_min_duty = defaults.backlight_min_duty;
 }
 
 /** Translate old raw-duty brightness and clamp the calibrated 0..100 scale. */
@@ -347,6 +363,16 @@ void NvsSettings::load_locked() {
         if (settings_.brightness_scale != 2) {
           settings_.brightness_scale = 1;
         }
+      }
+    } else if (blob_length == kBlobV5Size) {
+      blob_loaded = read_blob_variant<kSettingsV5Size, kBlobV5Size>(
+          prefs_, 5, kSettingsV5Size, settings_, sd_hash_, sd_hash_valid_,
+          migrated_);
+      if (blob_loaded) {
+        const Settings defaults{};
+        settings_.backlight_pwm_hz = defaults.backlight_pwm_hz;
+        settings_.backlight_min_duty = defaults.backlight_min_duty;
+        migrated_ = true;
       }
     } else if (blob_length == kBlobV4Size) {
       blob_loaded = read_blob_variant<kSettingsV4Size, kBlobV4Size>(
@@ -591,6 +617,21 @@ void NvsSettings::set_brightness(uint8_t percent) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (settings_.brightness == percent) return;
   settings_.brightness = percent;
+  mark_dirty_locked();
+}
+
+void NvsSettings::set_backlight_config(uint16_t pwm_hz, uint8_t min_duty) {
+  if (pwm_hz < 100) pwm_hz = 100;
+  if (pwm_hz > 20000) pwm_hz = 20000;
+  if (min_duty < 1) min_duty = 1;
+  if (min_duty > 100) min_duty = 100;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (settings_.backlight_pwm_hz == pwm_hz &&
+      settings_.backlight_min_duty == min_duty) {
+    return;
+  }
+  settings_.backlight_pwm_hz = pwm_hz;
+  settings_.backlight_min_duty = min_duty;
   mark_dirty_locked();
 }
 

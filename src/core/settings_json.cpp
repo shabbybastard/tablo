@@ -54,6 +54,8 @@ constexpr const char kExampleJson[] = R"json({
   "brightness": 80,
   "evening_brightness": 48,
   "night_brightness": 20,
+  "backlight_pwm_hz": 1000,
+  "backlight_min_duty": 14,
   "night_mode": false,
   "auto_ota": true,
   "weather_enabled": true,
@@ -376,6 +378,30 @@ bool parse_settings_json(const char* json, size_t len, Settings& out, char* erro
     *field.dst = static_cast<uint8_t>(number);
   }
 
+  if (doc.has("backlight_pwm_hz")) {
+    if (!read_int_field(doc, "backlight_pwm_hz", number, error, error_cap,
+                        true)) {
+      return false;
+    }
+    if (number < 100 || number > 20000) {
+      set_field_error(error, error_cap, "backlight_pwm_hz",
+                      "допустимо 100..20000 Гц");
+      return false;
+    }
+    settings.backlight_pwm_hz = static_cast<uint16_t>(number);
+  }
+  if (doc.has("backlight_min_duty")) {
+    if (!read_int_field(doc, "backlight_min_duty", number, error, error_cap,
+                        true)) {
+      return false;
+    }
+    if (number < 1 || number > 100) {
+      set_field_error(error, error_cap, "backlight_min_duty",
+                      "допустимо 1..100%");
+      return false;
+    }
+    settings.backlight_min_duty = static_cast<uint8_t>(number);
+  }
   if (!read_bool_field(doc, "night_mode", settings.night_mode, error, error_cap)) {
     return false;
   }

@@ -33,15 +33,17 @@ uint8_t clamp_brightness_percent(uint8_t percent) {
   return percent > 100 ? 100 : percent;
 }
 
-uint8_t brightness_to_duty_percent(uint8_t percent) {
+uint8_t brightness_to_duty_percent(uint8_t percent, uint8_t min_duty) {
   percent = clamp_brightness_percent(percent);
   if (percent == 0) {
     return 0;
   }
-  constexpr uint16_t kDutyRange = 100 - kMinBacklightDutyPercent;
+  if (min_duty < 1) min_duty = 1;
+  if (min_duty > 100) min_duty = 100;
+  const uint16_t duty_range = 100 - min_duty;
   return static_cast<uint8_t>(
-      kMinBacklightDutyPercent +
-      (static_cast<uint16_t>(percent - 1U) * kDutyRange + 49U) / 99U);
+      min_duty +
+      (static_cast<uint16_t>(percent - 1U) * duty_range + 49U) / 99U);
 }
 
 uint8_t duty_to_brightness_percent(uint8_t duty_percent) {

@@ -37,6 +37,7 @@ class StateStore {
   void update_night_mode(bool night_mode, DisplayMode mode);
   void update_brightness(uint8_t brightness);
   void update_schedule_brightness(uint8_t evening, uint8_t night);
+  void update_backlight_config(uint16_t pwm_hz, uint8_t min_duty);
   void update_options(DateFormat date_format, bool weather_enabled,
                       const char* timezone);
   void update_wifi_scan(const WifiScanInfo& scan);

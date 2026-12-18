@@ -120,6 +120,25 @@ class Esp32Platform final : public IPlatform {
          static_cast<unsigned>(settings.night_brightness));
   }
 
+  void setBacklightConfig(uint16_t pwm_hz, uint8_t min_duty) override {
+    if (pwm_hz < 100) pwm_hz = 100;
+    if (pwm_hz > 20000) pwm_hz = 20000;
+    if (min_duty < 1) min_duty = 1;
+    if (min_duty > 100) min_duty = 100;
+    if (!backlight_configure(pwm_hz, min_duty)) {
+      const Settings current = g_settings ? g_settings->get() : Settings{};
+      LOGW("ui: backlight configure failed, keeping %u Hz, min duty %u%%",
+           static_cast<unsigned>(current.backlight_pwm_hz),
+           static_cast<unsigned>(current.backlight_min_duty));
+      return;
+    }
+    if (g_settings) g_settings->set_backlight_config(pwm_hz, min_duty);
+    g_state.update_backlight_config(pwm_hz, min_duty);
+    apply_current_backlight();
+    LOGI("ui: backlight pwm=%u Hz, min duty=%u%%",
+         static_cast<unsigned>(pwm_hz), static_cast<unsigned>(min_duty));
+  }
+
   void setTimezone(const char* timezone) override {
     if (timezone == nullptr || timezone[0] == '\0') return;
     if (g_settings) g_settings->set_timezone(timezone);

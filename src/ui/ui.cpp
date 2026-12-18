@@ -189,6 +189,7 @@ void load_screen(lv_obj_t* target) {
   if (target != g_external.screen) ui::external_close_modals(g_external);
   if (target != g_options.screen) ui::options_close_modals(g_options);
   if (target != g_schedule.screen) ui::time_picker_hide(g_schedule.picker);
+  if (target != g_brightness.screen) ui::brightness_close_modal(g_brightness);
   // The RGB panel redraws slowly enough that a cross-fade shows both
   // screens at once; an instant switch is cleaner than the old slide.
   lv_screen_load(target);
@@ -609,6 +610,27 @@ void ui_test_set_mode_brightness(int mode, int percent) {
   if (control.slider == nullptr) return;
   lv_slider_set_value(control.slider, percent, LV_ANIM_OFF);
   lv_obj_send_event(control.slider, LV_EVENT_VALUE_CHANGED, nullptr);
+}
+
+void ui_test_open_brightness_choice(int kind) {
+  if (!g_ready) return;
+  ui::brightness_open_choice_for_test(g_brightness, kind);
+}
+
+bool ui_test_brightness_choice_visible() {
+  return ui::brightness_choice_visible_for_test(g_brightness);
+}
+
+void ui_test_brightness_choice_select(int index) {
+  ui::brightness_choice_select_for_test(g_brightness, index);
+}
+
+void ui_test_brightness_choice_save() {
+  ui::brightness_choice_save_for_test(g_brightness);
+}
+
+void ui_test_brightness_choice_cancel() {
+  ui::brightness_choice_cancel_for_test(g_brightness);
 }
 
 void ui_test_show_options() {

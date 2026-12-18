@@ -170,6 +170,8 @@ void apply_settings_to_state(const Settings& settings, AppState& state) {
   state.note_enabled = settings.note_enabled;
   state.purifier_interval_s =
       clamped_interval_s(settings.purifier_interval_s, 60, 3600);
+  state.backlight_pwm_hz = settings.backlight_pwm_hz;
+  state.backlight_min_duty = settings.backlight_min_duty;
 }
 
 }  // namespace tablo

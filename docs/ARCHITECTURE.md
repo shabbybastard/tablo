@@ -161,13 +161,14 @@ miIO-клиент (`hal_esp32/miio_client`) работает только в `ne
 
 `NvsSettings` (namespace `tablo`) читает defaults из `include/secrets.h`
 (если есть), затем перекрывает значениями NVS. Настройки пишутся одним
-NVS-blob (`SettingsBlob`, версия 5; v1–v4 мигрируют) вместе с хэшем
+NVS-blob (`SettingsBlob`, версия 6; v1–v5 мигрируют) вместе с хэшем
 последнего microSD-конфига; старые по-ключевые значения читаются как fallback
 при первом обновлении. В v4 хранится маркер шкалы яркости: raw-duty значения
 предыдущих прошивок один раз переводятся в шкалу 0–100%, после чего повторно
 не пересчитываются. В v5 добавлены `note_enabled` и шестой слот
-`docker_selected` (до 6 контейнеров).
-При `PENDING_VERIFY` запись мигрированного v5-blob откладывается до
+`docker_selected` (до 6 контейнеров), в v6 — `backlight_pwm_hz` и
+`backlight_min_duty`.
+При `PENDING_VERIFY` запись мигрированного v6-blob откладывается до
 подтверждения образа (10 с self-test или пользовательское сохранение в
 мастере настройки); `save_checked_status()` различает `Ok`, `Invalid`,
 `Deferred`, `FlashBusy` и `WriteFailed`, поэтому отложенные Wi-Fi/reboot не

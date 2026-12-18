@@ -210,6 +210,8 @@ struct AppState {
   uint8_t brightness = 80;
   uint8_t evening_brightness = 48;
   uint8_t night_brightness = 20;
+  uint16_t backlight_pwm_hz = 1000;
+  uint8_t backlight_min_duty = 14;
   bool night_mode = false;
   DisplayMode display_mode = DisplayMode::Day;
   NightSchedule schedule;

@@ -105,6 +105,10 @@ class TestPlatform final : public IPlatform {
     g_state.update_schedule_brightness(evening, night);
   }
 
+  void setBacklightConfig(uint16_t pwm_hz, uint8_t min_duty) override {
+    g_state.update_backlight_config(pwm_hz, min_duty);
+  }
+
   void setTimezone(const char* timezone) override {
     AppState state = g_state.snapshot();
     std::snprintf(state.timezone, sizeof(state.timezone), "%s", timezone);

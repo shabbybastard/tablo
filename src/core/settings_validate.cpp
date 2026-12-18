@@ -281,7 +281,15 @@ bool settings_sanitize(Settings& settings) {
   clamp_percent(settings.brightness);
   clamp_percent(settings.evening_brightness);
   clamp_percent(settings.night_brightness);
+  if (settings.backlight_min_duty < 1) {
+    settings.backlight_min_duty = 1;
+    changed = true;
+  } else if (settings.backlight_min_duty > 100) {
+    settings.backlight_min_duty = 100;
+    changed = true;
+  }
 
+  changed = clamp_u16(settings.backlight_pwm_hz, 100, 20000) || changed;
   changed = clamp_u16(settings.rotation_interval_s, 10, 300) || changed;
   changed = clamp_u16(settings.purifier_interval_s, 60, 3600) || changed;
   changed = clamp_u16(settings.docker_interval_s, 30, 3600) || changed;

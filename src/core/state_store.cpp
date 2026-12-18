@@ -164,6 +164,13 @@ void StateStore::update_schedule_brightness(uint8_t evening, uint8_t night) {
   ++state_.revision;
 }
 
+void StateStore::update_backlight_config(uint16_t pwm_hz, uint8_t min_duty) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  state_.backlight_pwm_hz = pwm_hz;
+  state_.backlight_min_duty = min_duty;
+  ++state_.revision;
+}
+
 void StateStore::update_options(DateFormat date_format, bool weather_enabled,
                                 const char* timezone) {
   std::lock_guard<std::mutex> lock(mutex_);

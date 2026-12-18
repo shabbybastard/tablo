@@ -432,6 +432,8 @@ void test_settings() {
   assert(settings.brightness == 80);
   assert(settings.evening_brightness == 48);
   assert(settings.night_brightness == 20);
+  assert(settings.backlight_pwm_hz == 1000);
+  assert(settings.backlight_min_duty == 14);
   assert(!settings.night_mode);
   assert(settings.auto_ota);
   assert(!settings.schedule.enabled);
@@ -1136,6 +1138,8 @@ void test_settings_json() {
     "brightness": 42,
     "evening_brightness": 39,
     "night_brightness": 21,
+    "backlight_pwm_hz": 5000,
+    "backlight_min_duty": 25,
     "night_mode": true,
     "auto_ota": false,
     "weather_enabled": false,
@@ -1161,6 +1165,8 @@ void test_settings_json() {
   assert(out.brightness == 42);
   assert(out.evening_brightness == 39);
   assert(out.night_brightness == 21);
+  assert(out.backlight_pwm_hz == 5000);
+  assert(out.backlight_min_duty == 25);
   assert(out.night_mode);
   assert(!out.auto_ota);
   assert(!out.weather_enabled);
@@ -1178,6 +1184,8 @@ void test_settings_json() {
   assert(std::strstr(example, "\"brightness\"") != nullptr);
   assert(std::strstr(example, "\"evening_brightness\"") != nullptr);
   assert(std::strstr(example, "\"night_brightness\"") != nullptr);
+  assert(std::strstr(example, "\"backlight_pwm_hz\"") != nullptr);
+  assert(std::strstr(example, "\"backlight_min_duty\"") != nullptr);
   assert(std::strstr(example, "\"purifier_enabled\"") != nullptr);
   assert(std::strstr(example, "\"purifier_token\"") != nullptr);
   assert(std::strstr(example, "\"tablo-config.example.json\"") == nullptr);
@@ -1204,6 +1212,8 @@ void test_settings_json() {
   assert(minimal_out.brightness == 80);
   assert(minimal_out.evening_brightness == 48);
   assert(minimal_out.night_brightness == 20);
+  assert(minimal_out.backlight_pwm_hz == 1000);
+  assert(minimal_out.backlight_min_duty == 14);
   assert(minimal_out.auto_ota);
 
   /* Oversized values are rejected, not silently truncated. */
@@ -1249,6 +1259,34 @@ void test_settings_json() {
                                      std::strlen(fractional_brightness), out, error,
                                      sizeof(error)));
   assert(std::strstr(error, "brightness") != nullptr);
+
+  const char* bad_pwm_low =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","backlight_pwm_hz":99})json";
+  assert(!tablo::parse_settings_json(bad_pwm_low, std::strlen(bad_pwm_low), out,
+                                     error, sizeof(error)));
+  assert(std::strstr(error, "backlight_pwm_hz") != nullptr);
+  const char* bad_pwm_high =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","backlight_pwm_hz":20001})json";
+  assert(!tablo::parse_settings_json(bad_pwm_high, std::strlen(bad_pwm_high), out,
+                                     error, sizeof(error)));
+  assert(std::strstr(error, "backlight_pwm_hz") != nullptr);
+  const char* fractional_pwm =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","backlight_pwm_hz":1000.5})json";
+  assert(!tablo::parse_settings_json(fractional_pwm, std::strlen(fractional_pwm),
+                                     out, error, sizeof(error)));
+  assert(std::strstr(error, "backlight_pwm_hz") != nullptr);
+  const char* bad_min_duty_low =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","backlight_min_duty":0})json";
+  assert(!tablo::parse_settings_json(bad_min_duty_low,
+                                     std::strlen(bad_min_duty_low), out, error,
+                                     sizeof(error)));
+  assert(std::strstr(error, "backlight_min_duty") != nullptr);
+  const char* bad_min_duty_high =
+      R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","backlight_min_duty":101})json";
+  assert(!tablo::parse_settings_json(bad_min_duty_high,
+                                     std::strlen(bad_min_duty_high), out, error,
+                                     sizeof(error)));
+  assert(std::strstr(error, "backlight_min_duty") != nullptr);
 
   const char* half_weather =
       R"json({"wifi_ssid":"net","admin_user":"admin","admin_password":"strong-pass-123","weather_lat":"55.75"})json";
@@ -1554,6 +1592,11 @@ void test_schedule() {
   assert(tablo::brightness_to_duty_percent(1) == 14);
   assert(tablo::brightness_to_duty_percent(100) == 100);
   assert(tablo::brightness_to_duty_percent(50) == 57);
+  assert(tablo::brightness_to_duty_percent(0, 25) == 0);
+  assert(tablo::brightness_to_duty_percent(1, 25) == 25);
+  assert(tablo::brightness_to_duty_percent(50, 25) == 62);
+  assert(tablo::brightness_to_duty_percent(100, 25) == 100);
+  assert(tablo::brightness_to_duty_percent(1, 100) == 100);
   assert(tablo::duty_to_brightness_percent(0) == 0);
   assert(tablo::duty_to_brightness_percent(13) == 0);
   assert(tablo::duty_to_brightness_percent(14) == 1);
@@ -1615,6 +1658,8 @@ void test_settings_sanitize() {
   settings.transmission_interval_s = 60000;
   settings.opencode_interval_s = 1;
   settings.brightness = 200;
+  settings.backlight_pwm_hz = 50;
+  settings.backlight_min_duty = 0;
   settings.date_format = static_cast<tablo::DateFormat>(99);
   settings.schedule.night_min = 5000;
 
@@ -1633,12 +1678,21 @@ void test_settings_sanitize() {
   assert(settings.transmission_interval_s == 600);
   assert(settings.opencode_interval_s == 30);
   assert(settings.brightness == 100);
+  assert(settings.backlight_pwm_hz == 100);
+  assert(settings.backlight_min_duty == 1);
   assert(settings.date_format == tablo::DateFormat::DayMonthWeekday);
   assert(!settings.schedule.enabled);
   assert(tablo::night_schedule_valid(settings.schedule));
 
   Settings clean;
   assert(!tablo::settings_sanitize(clean));
+
+  Settings high_backlight;
+  high_backlight.backlight_pwm_hz = 30000;
+  high_backlight.backlight_min_duty = 200;
+  assert(tablo::settings_sanitize(high_backlight));
+  assert(high_backlight.backlight_pwm_hz == 20000);
+  assert(high_backlight.backlight_min_duty == 100);
 
   Settings bad_bool;
   auto* raw = reinterpret_cast<unsigned char*>(&bad_bool.night_mode);

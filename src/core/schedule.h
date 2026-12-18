@@ -29,14 +29,15 @@ bool night_schedule_valid(const NightSchedule& schedule);
 DisplayMode display_mode_for(const NightSchedule& schedule,
                              uint16_t minute_of_day, bool time_valid);
 
-/** Lowest hardware duty that keeps the panel backlight on. */
+/** Default lowest hardware duty that keeps the panel backlight on. */
 constexpr uint8_t kMinBacklightDutyPercent = 14;
 
 /** Clamp a user-facing brightness percentage to 0..100. */
 uint8_t clamp_brightness_percent(uint8_t percent);
 
-/** Map 0..100 UI brightness to the panel: 0 = off, 1..100 = 14..100 duty. */
-uint8_t brightness_to_duty_percent(uint8_t percent);
+/** Map 0..100 UI brightness to the panel: 0 = off, 1..100 = min_duty..100. */
+uint8_t brightness_to_duty_percent(
+    uint8_t percent, uint8_t min_duty = kMinBacklightDutyPercent);
 
 /** Map an old raw duty percentage back to the calibrated 0..100 scale. */
 uint8_t duty_to_brightness_percent(uint8_t duty_percent);

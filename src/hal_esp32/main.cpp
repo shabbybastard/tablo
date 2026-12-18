@@ -62,6 +62,9 @@ void copy_text(char* dst, size_t cap, const char* src) {
 
 [[noreturn]] void rescue_mode(tablo::NvsSettings& settings) {
   LOGE("RESCUE MODE: LVGL and API workers are disabled");
+  const tablo::Settings rescue_settings = settings.get();
+  tablo::backlight_configure(rescue_settings.backlight_pwm_hz,
+                             rescue_settings.backlight_min_duty);
   tablo::backlight_init();
   tablo::backlight_set(0);
 
@@ -101,7 +104,7 @@ void copy_text(char* dst, size_t cap, const char* src) {
   }
 
   const bool display_ok = tablo::display_begin();
-  tablo::backlight_set(display_ok ? 20 : 0);
+  tablo::backlight_set_duty_percent(display_ok ? 20 : 0);
   if (display_ok) {
     if (wifi.portal_active()) {
       tablo::display_show_message(wifi.ap_name(), wifi.ap_password(),
@@ -336,6 +339,8 @@ void setup() {
   }
 
   const tablo::Settings settings = g_settings.get();
+  tablo::backlight_configure(settings.backlight_pwm_hz,
+                             settings.backlight_min_duty);
   tablo::backlight_init();
   tablo::backlight_set(0);
 
@@ -350,10 +355,10 @@ void setup() {
           ? tablo::display_mode_for(settings.schedule, 0, false)
           : (settings.night_mode ? tablo::DisplayMode::Night
                                  : tablo::DisplayMode::Day);
-  tablo::backlight_set(tablo::brightness_to_duty_percent(
+  tablo::backlight_set(
       tablo::brightness_for_mode(settings.brightness, initial_mode,
                                  settings.evening_brightness,
-                                 settings.night_brightness)));
+                                 settings.night_brightness));
 
   bool ui_ready = false;
   bool touch_ok = false;

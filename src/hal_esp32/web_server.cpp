@@ -640,6 +640,18 @@ void WebServerService::apply_config_form(Settings& s) {
       s.night_brightness = bright;
     }
   }
+  if (server_.hasArg("backlight_pwm_hz")) {
+    uint16_t hz = 0;
+    if (parse_interval_arg(server_.arg("backlight_pwm_hz"), hz)) {
+      s.backlight_pwm_hz = hz;
+    }
+  }
+  if (server_.hasArg("backlight_min_duty")) {
+    uint8_t duty = 0;
+    if (parse_percent_arg(server_.arg("backlight_min_duty"), duty)) {
+      s.backlight_min_duty = duty;
+    }
+  }
   s.auto_ota = server_.hasArg("auto_ota");
   s.weather_enabled = server_.hasArg("weather_enabled");
   const int date_format = server_.arg("date_format").toInt();
@@ -704,10 +716,14 @@ String WebServerService::config_page(const String& message,
       posted("evening_brightness", String(s.evening_brightness));
   String night_bright_text =
       posted("night_brightness", String(s.night_brightness));
+  String pwm_text = posted("backlight_pwm_hz", String(s.backlight_pwm_hz));
+  String min_duty_text =
+      posted("backlight_min_duty", String(s.backlight_min_duty));
   String rotation_text =
       posted("rotation_interval_s", String(s.rotation_interval_s));
   String display_summary = bright_text + "% / " + evening_bright_text +
-                           "% / " + night_bright_text + "%";
+                           "% / " + night_bright_text + "% · ШИМ " +
+                           pwm_text + " Гц";
   section_start(h, "display", "Экран и яркость", display_summary, focus_id,
                 message, true);
   h += "<div class=grid>";
@@ -717,6 +733,10 @@ String WebServerService::config_page(const String& message,
         evening_bright_text.c_str(), "number", nullptr, "min=0 max=100");
   field(h, "Яркость ночи, %", "night_brightness",
         night_bright_text.c_str(), "number", nullptr, "min=0 max=100");
+  field(h, "Частота ШИМ подсветки, Гц (100..20000)", "backlight_pwm_hz",
+        pwm_text.c_str(), "number", nullptr, "min=100 max=20000");
+  field(h, "Мин. скважность подсветки, % (1..100)", "backlight_min_duty",
+        min_duty_text.c_str(), "number", nullptr, "min=1 max=100");
   field(h, "Ротация, секунд (10..300)", "rotation_interval_s",
         rotation_text.c_str(), "number");
   h += "</div>";
@@ -740,7 +760,9 @@ String WebServerService::config_page(const String& message,
   h += "<div class=grid>";
   field(h, "Заметка", "note", s.note);
   h += "</div><p class=muted>0% выключает подсветку. Вернуть экран можно "
-       "здесь: задайте 1–100% и сохраните.</p></div></details>";
+       "здесь: задайте 1–100% и сохраните. ШИМ по умолчанию 1 кГц; "
+       "15–20 кГц убирают писк, но на части плат подсветка гаснет ниже "
+       "минимальной скважности.</p></div></details>";
 
   String evening_text = posted("evening_start", String(evening));
   String night_text = posted("night_start", String(night));
@@ -1146,6 +1168,24 @@ void WebServerService::handle_config_post() {
     uint8_t night_bright = 0;
     if (!parse_percent_arg(server_.arg("night_brightness"), night_bright)) {
       fail("display", "Яркость ночи: введите целое число 0..100");
+      return;
+    }
+  }
+  if (server_.hasArg("backlight_pwm_hz")) {
+    uint16_t hz = 0;
+    if (!parse_interval_arg(server_.arg("backlight_pwm_hz"), hz) ||
+        hz < 100 || hz > 20000) {
+      fail("display",
+           "Частота ШИМ подсветки: введите целое число 100..20000 Гц");
+      return;
+    }
+  }
+  if (server_.hasArg("backlight_min_duty")) {
+    uint8_t duty = 0;
+    if (!parse_percent_arg(server_.arg("backlight_min_duty"), duty) ||
+        duty < 1) {
+      fail("display",
+           "Мин. скважность подсветки: введите целое число 1..100%");
       return;
     }
   }

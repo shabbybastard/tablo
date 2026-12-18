@@ -786,6 +786,8 @@ int main() {
   state.brightness = 80;
   state.evening_brightness = 48;
   state.night_brightness = 20;
+  state.backlight_pwm_hz = 1000;
+  state.backlight_min_duty = 14;
   tablo::g_state.set(state);
   tablo::ui_test_show_brightness();
   tablo::ui_update(state);
@@ -808,6 +810,74 @@ int main() {
   check(tablo::g_state.snapshot().evening_brightness == 0,
         "evening brightness clamps to zero percent");
   state = tablo::g_state.snapshot();
+
+  tablo::ui_test_open_brightness_choice(0);
+  render_frames(10);
+  check(tablo::ui_test_brightness_choice_visible(),
+        "backlight PWM choice modal shown");
+  assert_layout_valid(lv_screen_active(), "brightness-pwm-modal");
+  tablo::ui_test_brightness_choice_select(4);
+  tablo::ui_test_brightness_choice_save();
+  render_frames(5);
+  check(!tablo::ui_test_brightness_choice_visible(),
+        "backlight PWM modal closed after save");
+  check(tablo::g_state.snapshot().backlight_pwm_hz == 5000,
+        "backlight PWM frequency saved");
+  state = tablo::g_state.snapshot();
+  tablo::ui_update(state);
+
+  tablo::ui_test_open_brightness_choice(1);
+  render_frames(10);
+  check(tablo::ui_test_brightness_choice_visible(),
+        "backlight minimum duty modal shown");
+  assert_layout_valid(lv_screen_active(), "brightness-min-duty-modal");
+  tablo::ui_test_brightness_choice_select(5);
+  tablo::ui_test_brightness_choice_save();
+  render_frames(5);
+  check(tablo::g_state.snapshot().backlight_min_duty == 25,
+        "backlight minimum duty saved");
+  check(tablo::g_state.snapshot().backlight_pwm_hz == 5000,
+        "minimum duty change keeps PWM frequency");
+  state = tablo::g_state.snapshot();
+  tablo::ui_update(state);
+
+  tablo::ui_test_open_brightness_choice(0);
+  render_frames(5);
+  tablo::ui_test_brightness_choice_cancel();
+  render_frames(5);
+  check(!tablo::ui_test_brightness_choice_visible(),
+        "backlight PWM modal cancels without saving");
+
+  state = tablo::g_state.snapshot();
+  state.backlight_pwm_hz = 1234;
+  state.backlight_min_duty = 33;
+  tablo::g_state.set(state);
+  tablo::ui_update(state);
+  tablo::ui_test_open_brightness_choice(0);
+  render_frames(5);
+  tablo::ui_test_brightness_choice_select(8);
+  tablo::ui_test_brightness_choice_save();
+  render_frames(5);
+  check(tablo::g_state.snapshot().backlight_pwm_hz == 1234,
+        "custom backlight PWM value preserved from modal");
+  tablo::ui_test_open_brightness_choice(1);
+  render_frames(5);
+  tablo::ui_test_brightness_choice_select(9);
+  tablo::ui_test_brightness_choice_save();
+  render_frames(5);
+  check(tablo::g_state.snapshot().backlight_min_duty == 33,
+        "custom minimum duty preserved from modal");
+  state = tablo::g_state.snapshot();
+  tablo::ui_update(state);
+
+  tablo::ui_test_open_brightness_choice(0);
+  render_frames(5);
+  check(tablo::ui_test_brightness_choice_visible(),
+        "backlight modal open before leaving brightness screen");
+  tablo::ui_test_show_options();
+  render_frames(5);
+  check(!tablo::ui_test_brightness_choice_visible(),
+        "backlight modal closed when leaving brightness screen");
 
   /* ---------------------------------------------------------------- options */
   tablo::ui_test_show_options();

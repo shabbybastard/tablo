@@ -35,6 +35,7 @@ class IPlatform {
   virtual void setNightMode(bool on) = 0;
   virtual void setNightSchedule(const NightSchedule& schedule) = 0;
   virtual void setScheduleBrightness(uint8_t evening, uint8_t night) = 0;
+  virtual void setBacklightConfig(uint16_t pwm_hz, uint8_t min_duty) = 0;
   virtual void setTimezone(const char* timezone) = 0;
   virtual void setDateFormat(DateFormat format) = 0;
   virtual void setWeatherEnabled(bool enabled) = 0;

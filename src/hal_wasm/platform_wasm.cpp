@@ -54,6 +54,13 @@ class WasmPlatform final : public tablo::IPlatform {
     tablo::mock_provider().setScheduleBrightness(evening, night);
   }
 
+  void setBacklightConfig(uint16_t pwm_hz, uint8_t min_duty) override {
+    tablo::AppState state = tablo::g_state.snapshot();
+    state.backlight_pwm_hz = pwm_hz;
+    state.backlight_min_duty = min_duty;
+    tablo::g_state.set(state);
+  }
+
   void setTimezone(const char* timezone) override {
     tablo::AppState state = tablo::g_state.snapshot();
     std::snprintf(state.timezone, sizeof(state.timezone), "%s", timezone);

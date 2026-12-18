@@ -52,6 +52,7 @@ class NvsSettings : public ISettingsStore {
   uint32_t generation() const;
 
   void set_brightness(uint8_t percent);
+  void set_backlight_config(uint16_t pwm_hz, uint8_t min_duty);
   void set_night_mode(bool enabled);
   void set_schedule(const NightSchedule& schedule);
   void set_schedule_brightness(uint8_t evening, uint8_t night);

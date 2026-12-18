@@ -4,8 +4,16 @@
 
 namespace tablo {
 
+/** Set PWM frequency (100..20000 Hz) and minimum duty (1..100%) before init
+ * or at runtime. Returns false if a live frequency change failed; the old
+ * frequency/minimum duty then stay active. */
+bool backlight_configure(uint16_t pwm_hz, uint8_t min_duty_percent);
+
 void backlight_init();
+/** Set logical brightness 0..100; 0 is off, 1..100 maps min_duty..100%. */
 void backlight_set(uint8_t percent);
+/** Set hardware duty percent 0..100 directly (rescue fallback display). */
+void backlight_set_duty_percent(uint8_t duty_percent);
 
 /** True when the panel backlight is off, including forced GPIO-low state. */
 bool backlight_is_off();

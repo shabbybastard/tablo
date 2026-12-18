@@ -100,7 +100,7 @@ bool apply_config(NvsSettings& settings, SdConfigService& sd, SetupInfo& info,
   if (status == NvsSettings::SaveStatus::Deferred) {
     // First-run setup blocks loop(), where PENDING_VERIFY would normally be
     // confirmed after 10 s. A user-initiated save confirms the image now so
-    // the deferred v4->v5 migration can be committed.
+    // the deferred NVS migration can be committed.
     ota_confirm_pending(settings);
     status = settings.save_checked_status(next);
   }

@@ -77,6 +77,12 @@ struct Settings {
 
   /* Sixth Docker selection slot, appended in settings blob v5. */
   char docker_selected_extra[32] = {};
+
+  /* Backlight PWM frequency (Hz) and minimum hardware duty (%), appended in
+   * settings blob v6. 1 kHz works on every 4848S040 batch; faster PWM is
+   * quieter on some boards but some drivers cannot follow it. */
+  uint16_t backlight_pwm_hz = 1000;
+  uint8_t backlight_min_duty = 14;
 };
 
 /** Bounds-checked access to the six Docker selection slots (5 legacy + 1 v5). */

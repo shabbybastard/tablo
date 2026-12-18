@@ -89,6 +89,8 @@
 | `brightness` | integer | нет | дневная яркость, 0…100, по умолчанию 80 |
 | `evening_brightness` | integer | нет | яркость вечера, 0…100, по умолчанию 48 |
 | `night_brightness` | integer | нет | яркость ночи, 0…100, по умолчанию 20 |
+| `backlight_pwm_hz` | integer | нет | частота ШИМ подсветки, 100…20000 Гц, по умолчанию 1000 |
+| `backlight_min_duty` | integer | нет | минимальная скважность подсветки, 1…100%, по умолчанию 14 |
 | `night_mode` | bool | нет | ручной ночной режим |
 | `auto_ota` | bool | нет | |
 | `weather_enabled` | bool | нет | загружать погоду и AQI |
